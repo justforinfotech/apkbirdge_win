@@ -1,0 +1,83 @@
+name: Verify owned no-import DEX worker on Windows
+on:
+  push:
+    branches: [research/wasm-owned-dex]
+permissions:
+  contents: read
+jobs:
+  owned-fixtures:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Prepare exact Android SDK inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="$RUNNER_TEMP/apkbridge-android-sdk"
+          mkdir -p "$sdk/build-tools" "$sdk/platforms"
+          cd "$sdk"
+          curl -fsSLO https://dl.google.com/android/repository/build-tools_r35_linux.zip
+          curl -fsSLO https://dl.google.com/android/repository/platform-35_r02.zip
+          printf '%s\n' \
+            '2cfaa0bbb2336e9ec18ed3ecea84fa2e2af607bc  build-tools_r35_linux.zip' \
+            '0bb560a90a7a2cbd0dd8348224d518b638fe7949  platform-35_r02.zip' | sha1sum -c
+          unzip -q build-tools_r35_linux.zip -d build-tools
+          mv build-tools/android-15 build-tools/35.0.0
+          unzip -q platform-35_r02.zip -d platforms
+          printf 'ANDROID_SDK_ROOT=%s\nJAVA_HOME=%s\n' "$sdk" "$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+      - name: Build and verify test inputs
+        run: |
+          ./fixtures/build.sh
+          (cd out/fixtures && sha256sum -c sha256.txt)
+          ./tests/wasm-owned/fresh-fixture.sh
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: owned-fixtures-only
+          path: |
+            out/fixtures/a.apk
+            out/fixtures/unsupported.apk
+            out/fixtures/wasm-owned-fresh.apk
+          if-no-files-found: error
+          retention-days: 1
+  windows-owned-proof:
+    needs: owned-fixtures
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: owned-fixtures-only
+          path: out/wasm-fixtures
+      - name: Check pinned native runtime and run owned examples
+        shell: pwsh
+        run: |
+          $pkg = Join-Path $env:RUNNER_TEMP 'wasmtime-pinned.zip'
+          $out = Join-Path $env:RUNNER_TEMP 'owned-wasm-proof'
+          New-Item -Path $out -ItemType Directory | Out-Null
+          Invoke-WebRequest -Uri 'https://github.com/bytecodealliance/wasmtime/releases/download/v48.0.11/wasmtime-v48.0.11-x86_64-windows-c-api.zip' -OutFile $pkg
+          if ((Get-FileHash $pkg -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'ac85fed2dc7cfed8daab447afc436968e1ac18028a03ae39fd4d33ebd4c4c06d') { throw 'Runtime digest mismatch' }
+          Expand-Archive $pkg $out
+          $api = Join-Path $out 'wasmtime-v48.0.11-x86_64-windows-c-api'
+          $src = Join-Path $PWD 'tests/wasm-owned'
+          python "$src/embed.py" "$src/worker.wasm" "$out/worker_bytes.h"
+          if ($LASTEXITCODE -ne 0) { throw 'Worker embedding failed' }
+          Copy-Item "$src/host.cpp" "$out/host.cpp"
+          Copy-Item "$api/lib/wasmtime.dll" "$out/wasmtime.dll"
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'MSVC unavailable' }
+          $envScript = Join-Path $vs 'Common7/Tools/VsDevCmd.bat'
+          Push-Location $out
+          try {
+            $build = 'call "' + $envScript + '" -arch=amd64 >nul && cl /nologo /W4 /std:c++20 /O2 /MT /EHsc /I"' + $api + '/include" /Fe:Owned-DEX-Proof.exe host.cpp "' + $api + '/lib/wasmtime.dll.lib"'
+            cmd.exe /d /c $build
+            if ($LASTEXITCODE -ne 0) { throw 'Native proof compilation failed' }
+          } finally { Pop-Location }
+          python "$src/test.py" "$out/Owned-DEX-Proof.exe" out/wasm-fixtures/a.apk out/wasm-fixtures/wasm-owned-fresh.apk out/wasm-fixtures/unsupported.apk
+          if ($LASTEXITCODE -ne 0) { throw 'Owned Wasm proof failed' }
