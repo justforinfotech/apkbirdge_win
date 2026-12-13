@@ -27,13 +27,17 @@ static int str(u32 i,const char *s,u32 len) {
     u32 p=rd(tab+4*i,4);
     return uleb(&p)==len && eq(p,s,len) && rd(p+len,1)==0;
 }
-static int integer(u32 i) {
+static int type_is(u32 i,const char *name,u32 n) {
     u32 count=rd(64,4), at=rd(68,4);
-    return count<=4096 && i<count && ok(at,count*4) && str(rd(at+i*4,4),"I",1);
+    return count<=4096 && i<count && ok(at,count*4) && str(rd(at+i*4,4),name,n);
 }
 u32 input(void) {return (u32)in;}
-int run(u32 n,int seed) {
-    if(n<30 || n>sizeof(in)) return -1;
+static u8 output[128];
+u32 text_output(void) { return (u32)output; }
+int run(u32 n,int seed,int kind) {
+    if(n<30 || n>sizeof(in) || kind<0 || kind>3) return -1;
+    const char* names[]={"next","start","title","button"};
+    const u32 lengths[]={4,5,5,6};
     dex=in; size=n; failed=0;
     if(rd(0,4)!=0x04034b50 || rd(6,2)!=0 || rd(8,2)!=0 || rd(26,2)!=11 || !eq(30,"classes.dex",11)) return -2;
     u32 off=41+rd(28,2), dlen=rd(18,4);
@@ -53,17 +57,49 @@ int run(u32 n,int seed) {
             u32 delta=uleb(&p), flags=uleb(&p), code=uleb(&p);
             if(failed||delta>=mt||method>=mt-delta) return -3;
             method+=delta;
-            if(!(flags&8) || !str(rd(mo+method*8+4,4),"next",4)) continue;
+            if(!(flags&8) || !str(rd(mo+method*8+4,4),names[kind],lengths[kind])) continue;
             u32 m=mo+method*8, proto=rd(m+2,2);
             if(rd(m,2)!=class_id || proto>=pt) return -3;
             u32 args=rd(po+proto*12+8,4);
-            if(!integer(rd(po+proto*12+4,4)) || !args || !ok(args,6) || rd(args,4)!=1 || !integer(rd(args+4,2))) return -3;
-            if (!ok(code,16)||rd(code,2)!=1 || rd(code+2,2)!=1 || rd(code+6,2)!=0 || rd(code+12,4)!=3 || !ok(code+16,6)) return -4;
-            u32 op=rd(code+16,2), arg=rd(code+18,2), ret=rd(code+20,2);
-            if(failed||op!=0xd8||ret!=0x0f||(arg&255)!=0) return -4;
-            int lit=(int)(arg>>8); if(lit>127) lit-=256;
-            if(seed<0||seed>10000||lit<0) return -4;
-            return seed+lit;
+            if (kind==0 && (!type_is(rd(po+proto*12+4,4),"I",1) || !args ||
+                !ok(args,6) || rd(args,4)!=1 || !type_is(rd(args+4,2),"I",1))) return -3;
+            if(kind!=0 && (args || !type_is(rd(po+proto*12+4,4),kind==1?"I":"Ljava/lang/String;",kind==1?1:18))) return -3;
+            if(!ok(code,16)||rd(code+6,2)!=0) return -4;
+            u32 registers=rd(code,2), parameters=rd(code+2,2), units=rd(code+12,4);
+            if(!registers||registers>8||parameters!=(kind==0)||parameters>registers||units>32||!ok(code+16,2*units)) return -4;
+            int r[8]={0}; u32 types[8]={0};
+            if(kind==0) {r[registers-1]=seed;types[registers-1]=1;}
+            for(u32 pc=0;pc<units;) {
+                u32 word=rd(code+16+2*pc++,2), op=word&255, top=word>>8;
+                u32 dst=op==0x12 ? top&15 : top;
+                if(dst>=registers) return -4;
+                if(op==0x12) { int x=(int)(top>>4); r[dst]=x<8?x:x-16; types[dst]=1; }
+                else if(op==0x13 || op==0x1a || op==0xd8) {
+                    if(pc>=units) return -4;
+                    u32 extra=rd(code+16+2*pc++,2);
+                    if(op==0x13) {r[dst]=(int)extra-(extra>32767?65536:0);types[dst]=1;}
+                    else if(op==0x1a) {r[dst]=(int)extra;types[dst]=2;}
+                    else {
+                        u32 src=extra&255;
+                        if(src>=registers||types[src]!=1||r[src]<0||r[src]>10000) return -4;
+                        int lit=(int)(extra>>8); if(lit>127) lit-=256;
+                        r[dst]=r[src]+lit;types[dst]=1;
+                    }
+                } else if (op==0x0f && kind<2 && types[dst]==1 && r[dst]>=0 && r[dst]<=10000) return r[dst];
+                else if(op==0x11 && kind>=2 && types[dst]==2) {
+                    u32 count=rd(56,4), tab=rd(60,4), i=(u32)r[dst];
+                    if(count>4096 || i>=count || !ok(tab,count*4)) return -3;
+                    u32 at=rd(tab+4*i,4), len=uleb(&at);
+                    if(failed||!len||len>=sizeof(output)||!ok(at,len+1)||rd(at+len,1)) return -3;
+                    for(u32 j=0;j<len;j++) {
+                        u32 ch=rd(at+j,1);
+                        if(ch<32||ch>126) return -4;
+                        output[j]=(u8)ch;
+                    }
+                    output[len]=0; return (int)len;
+                } else return -4;
+            }
+            return -4;
         }
     }
     return -4;

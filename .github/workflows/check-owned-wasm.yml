@@ -1,7 +1,7 @@
 name: Verify owned no-import DEX worker on Windows
 on:
   push:
-    branches: [research/wasm-owned-dex]
+    branches: [research/wasm-owned-dex, research/wasm-owned-launcher]
 permissions:
   contents: read
 jobs:
@@ -67,7 +67,7 @@ jobs:
           $src = Join-Path $PWD 'tests/wasm-owned'
           python "$src/embed.py" "$src/worker.wasm" "$out/worker_bytes.h"
           if ($LASTEXITCODE -ne 0) { throw 'Worker embedding failed' }
-          Copy-Item "$src/host.cpp" "$out/host.cpp"
+          Copy-Item "$src/host.cpp" "$src/preview.cpp" -Destination $out
           Copy-Item "$api/lib/wasmtime.dll" "$out/wasmtime.dll"
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
           $vs = & $vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
@@ -78,6 +78,35 @@ jobs:
             $build = 'call "' + $envScript + '" -arch=amd64 >nul && cl /nologo /W4 /std:c++20 /O2 /MT /EHsc /I"' + $api + '/include" /Fe:Owned-DEX-Proof.exe host.cpp "' + $api + '/lib/wasmtime.dll.lib"'
             cmd.exe /d /c $build
             if ($LASTEXITCODE -ne 0) { throw 'Native proof compilation failed' }
+            $gui = 'call "' + $envScript + '" -arch=amd64 >nul && cl /nologo /W4 /std:c++20 /O2 /MT /EHsc /DAPKBRIDGE_GUI /I"' + $api + '/include" /Fe:Owned-DEX-Preview.exe host.cpp preview.cpp "' + $api + '/lib/wasmtime.dll.lib" user32.lib comdlg32.lib gdi32.lib shell32.lib /link /SUBSYSTEM:WINDOWS'
+            cmd.exe /d /c $gui
+            if ($LASTEXITCODE -ne 0) { throw 'Native GUI compilation failed' }
           } finally { Pop-Location }
           python "$src/test.py" "$out/Owned-DEX-Proof.exe" out/wasm-fixtures/a.apk out/wasm-fixtures/wasm-owned-fresh.apk out/wasm-fixtures/unsupported.apk
           if ($LASTEXITCODE -ne 0) { throw 'Owned Wasm proof failed' }
+
+          $exe = Join-Path $out 'Owned-DEX-Preview.exe'
+          $guiProcess = Start-Process $exe -PassThru
+          try {
+            $ready = $false
+            for ($i = 0; $i -lt 40; $i++) {
+              $guiProcess.Refresh()
+              if ($guiProcess.HasExited) { throw 'Native GUI exited before showing a window' }
+              if ($guiProcess.MainWindowTitle -eq 'APKBridge owned DEX preview') { $ready = $true; break }
+              Start-Sleep -Milliseconds 250
+            }
+            if (-not $ready) { throw 'Native GUI window not observed' }
+            Write-Output 'PASS: standalone native GUI window opened and title verified'
+            if (-not $guiProcess.CloseMainWindow()) { throw 'Native GUI could not be closed' }
+            if (-not $guiProcess.WaitForExit(5000) -or $guiProcess.ExitCode -ne 0) { throw 'Native GUI did not exit cleanly' }
+          } finally {
+            if (-not $guiProcess.HasExited) { Stop-Process -Id $guiProcess.Id }
+          }
+
+          $guiTest = Start-Process $exe -ArgumentList '--owned-ci','out/wasm-fixtures/wasm-owned-fresh.apk','out/wasm-fixtures/unsupported.apk' -PassThru
+          try {
+            if (-not $guiTest.WaitForExit(15000) -or $guiTest.ExitCode -ne 0) { throw 'Native GUI owned-control assertion failed' }
+            Write-Output 'PASS: native GUI APK-defined caption/button, counter 10/17/24, reset and unsupported state'
+          } finally {
+            if (-not $guiTest.HasExited) { Stop-Process -Id $guiTest.Id }
+          }

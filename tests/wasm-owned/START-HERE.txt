@@ -1,0 +1,13 @@
+APKBridge | Owned DEX counter experiment (Windows x64)
+
+1. Extract the entire ZIP. Keep wasmtime.dll beside Owned-DEX-Preview.exe.
+2. Double-click Owned-DEX-Preview.exe. Choose Owned-Counter-7.apk from
+   the fixtures folder, then use Run next step. It adds 7 each time.
+3. Reset restores the start value defined by the APK.
+
+This preview supports only the project's authored counter UI/state contract. It does not run the Android Activity or render Android UI.
+No per-file fingerprint is used in this preview; file validation, a fixed
+no-import Wasm interpreter and memory/work limits still apply. Do not use
+third-party APKs with this proof. The existing launcher is unchanged.
+
+This is an unsigned test build. Do not bypass warnings.
