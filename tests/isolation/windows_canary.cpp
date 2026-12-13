@@ -14,7 +14,17 @@ struct Handle {
     HANDLE id=nullptr;
     ~Handle() { if (id && id!=INVALID_HANDLE_VALUE) CloseHandle(id); }
 };
-constexpr DWORD ordinary=14, isolated=17;
+constexpr DWORD ordinary_pass=14, denied=17, token_confirmed=18, granted=19, probe_error=20;
+enum class Probe { token, file, loopback, child };
+const char* probe_name(Probe p) {
+    switch(p) {
+    case Probe::token: return "token";
+    case Probe::file: return "file";
+    case Probe::loopback: return "loopback";
+    case Probe::child: return "child";
+    }
+    return "unknown";
+}
 std::wstring self() {
     std::wstring file(32768,L'\0');
     const auto n=GetModuleFileNameW(nullptr,file.data(),DWORD(file.size()));
@@ -34,13 +44,19 @@ int token_state() {
     if (!GetTokenInformation(token.id,TokenCapabilities,data.data(),length,&length)) return -1;
     return reinterpret_cast<const TOKEN_GROUPS*>(data.data())->GroupCount==0 ? 1 : -1;
 }
-DWORD worker(const wchar_t* path,const wchar_t* port_text) {
+DWORD worker(const wchar_t* path,const wchar_t* port_text,Probe probe) {
     int token=token_state();
     if (token<0) return 99;
-    DWORD bits=token ? 17 : 0;
-    Handle canary{CreateFileW(path,GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr)};
-    if (canary.id!=INVALID_HANDLE_VALUE) bits|=2;
+    if (probe==Probe::token) return token ? token_confirmed : ordinary_pass;
+    if (probe==Probe::file) {
+        Handle canary{CreateFileW(path,GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr)};
+        if (canary.id!=INVALID_HANDLE_VALUE) return token ? granted : ordinary_pass;
+        auto error=GetLastError();
+        return token && error==ERROR_ACCESS_DENIED ? denied : probe_error;
+    }
+    if (probe==Probe::loopback) {
     WSADATA wsa{};
+    bool connected=false;
     int net_error=WSAStartup(MAKEWORD(2,2),&wsa);
     if (net_error==0) {
         auto socket_id=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);
@@ -50,11 +66,14 @@ DWORD worker(const wchar_t* path,const wchar_t* port_text) {
             addr.sin_port=htons(static_cast<u_short>(std::wcstoul(port_text,nullptr,10)));
             // A simple synchronous connect exercises the same local listener and is
             // bounded by the parent's seven-second wait. No proxy or external host.
-            if (connect(socket_id,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))==0) bits|=4;
+            if (connect(socket_id,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))==0) connected=true;
             else net_error=WSAGetLastError();
             closesocket(socket_id);
         } else net_error=WSAGetLastError();
         WSACleanup();
+    }
+        if (connected) return token ? granted : ordinary_pass;
+        return token && net_error==WSAEACCES ? denied : probe_error;
     }
     auto exe=self();
     std::wstring cmd=L"\""+exe+L"\" --inert";
@@ -62,14 +81,15 @@ DWORD worker(const wchar_t* path,const wchar_t* port_text) {
     PROCESS_INFORMATION pi{};
     if (CreateProcessW(exe.c_str(),cmd.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,nullptr,&si,&pi)) {
         Handle process{pi.hProcess}, thread{pi.hThread};
-        bits|=8;
         if (WaitForSingleObject(process.id,1000)!=WAIT_OBJECT_0) TerminateProcess(process.id,99);
+        return token ? granted : ordinary_pass;
     }
-    return bits | (token==0 && net_error>0 && net_error<=65535 ? DWORD(net_error)<<16 : 0);
+    auto error=GetLastError();
+    return token && (error==ERROR_ACCESS_DENIED || error==ERROR_CHILD_PROCESS_BLOCKED) ? denied : probe_error;
 }
-DWORD trial(const std::wstring& path,u_short port,PSID sandbox) {
+DWORD trial(const std::wstring& path,u_short port,PSID sandbox,Probe probe) {
     auto exe=self();
-    auto command=L"\""+exe+L"\" --worker \""+path+L"\" "+std::to_wstring(port);
+    auto command=L"\""+exe+L"\" --worker \""+path+L"\" "+std::to_wstring(port)+L" "+std::to_wstring(int(probe));
     STARTUPINFOEXW start{};
     start.StartupInfo.cb=sandbox ? sizeof(start) : sizeof(STARTUPINFOW);
     SECURITY_CAPABILITIES capabilities{};
@@ -129,8 +149,19 @@ DWORD trial(const std::wstring& path,u_short port,PSID sandbox) {
         if (!job.id || !SetInformationJobObject(job.id,JobObjectExtendedLimitInformation,&limit,sizeof(limit)) ||
             !AssignProcessToJobObject(job.id,process.id)) { TerminateProcess(process.id,99); return 105; }
     }
-    if (ResumeThread(thread.id)==DWORD(-1) || WaitForSingleObject(process.id,7000)!=WAIT_OBJECT_0) {
+    const DWORD previous=ResumeThread(thread.id);
+    if (previous!=1) {
+        auto error=previous==DWORD(-1) ? GetLastError() : ERROR_SUCCESS;
+        std::printf("INCONCLUSIVE: %s resume=%lu error=%lu\n",probe_name(probe),
+            static_cast<unsigned long>(previous),static_cast<unsigned long>(error));
         TerminateProcess(process.id,99); return 106;
+    }
+    const DWORD waited=WaitForSingleObject(process.id,7000);
+    if (waited!=WAIT_OBJECT_0) {
+        auto error=waited==WAIT_FAILED ? GetLastError() : ERROR_SUCCESS;
+        std::printf("INCONCLUSIVE: %s wait=%lu error=%lu\n",probe_name(probe),
+            static_cast<unsigned long>(waited),static_cast<unsigned long>(error));
+        TerminateProcess(process.id,99); return 110;
     }
     DWORD code=0;
     return GetExitCodeProcess(process.id,&code) ? code : 107;
@@ -139,7 +170,11 @@ DWORD trial(const std::wstring& path,u_short port,PSID sandbox) {
 
 int wmain(int argc,wchar_t** argv) {
     if (argc==2 && std::wstring(argv[1])==L"--inert") return 0;
-    if (argc==4 && std::wstring(argv[1])==L"--worker") return int(worker(argv[2],argv[3]));
+    if (argc==5 && std::wstring(argv[1])==L"--worker") {
+        std::wstring p=argv[4];
+        if (p.size()!=1 || p[0]<L'0' || p[0]>L'3') return 1;
+        return int(worker(argv[2],argv[3],Probe(p[0]-L'0')));
+    }
     if (argc!=2) return 1;
     WSADATA wsa{};
     if (WSAStartup(MAKEWORD(2,2),&wsa)!=0) { std::puts("INCONCLUSIVE: socket setup"); return 1; }
@@ -152,10 +187,13 @@ int wmain(int argc,wchar_t** argv) {
         getsockname(s,reinterpret_cast<sockaddr*>(&address),&length)!=0) {
         std::puts("INCONCLUSIVE: listener setup"); closesocket(s); WSACleanup(); return 1;
     }
-    const auto parent=trial(argv[1],ntohs(address.sin_port),nullptr);
-    if (parent!=ordinary) {
-        std::printf("INCONCLUSIVE: positive controls mask=%lu Winsock=%lu\n",static_cast<unsigned long>(parent&0xffff),static_cast<unsigned long>(parent>>16));
-        closesocket(s); WSACleanup(); return 1;
+    const Probe probes[]{Probe::token, Probe::file, Probe::loopback, Probe::child};
+    for (auto probe:probes) {
+        const auto result=trial(argv[1],ntohs(address.sin_port),nullptr,probe);
+        if (result!=ordinary_pass) {
+            std::printf("INCONCLUSIVE: ordinary %s outcome=%lu\n",probe_name(probe),static_cast<unsigned long>(result));
+            closesocket(s); WSACleanup(); return 1;
+        }
     }
     std::puts("PASS: ordinary file, loopback and inert-child controls");
     const auto profile=L"APKBridge.Canary."+std::to_wstring(GetCurrentProcessId())+L"."+std::to_wstring(GetTickCount64());
@@ -164,14 +202,18 @@ int wmain(int argc,wchar_t** argv) {
         std::puts("INCONCLUSIVE: cannot create ephemeral AppContainer profile");
         closesocket(s); WSACleanup(); return 1;
     }
-    const auto result=trial(argv[1],ntohs(address.sin_port),sid);
+    bool passed=true;
+    for (auto probe:probes) {
+        const auto result=trial(argv[1],ntohs(address.sin_port),sid,probe);
+        const auto expected=probe==Probe::token ? token_confirmed : denied;
+        std::printf("%s: restricted %s outcome=%lu\n",result==expected?"PASS":"FAIL OR INCONCLUSIVE",
+                    probe_name(probe),static_cast<unsigned long>(result));
+        if (result!=expected) passed=false;
+        if (probe==Probe::token && !passed) break;
+    }
     const auto cleanup=DeleteAppContainerProfile(profile.c_str());
     FreeSid(sid); closesocket(s); WSACleanup();
-    if (result!=isolated || FAILED(cleanup)) {
-        std::printf("FAIL OR INCONCLUSIVE: restricted mask=%lu profile-cleanup=%s\n",static_cast<unsigned long>(result),
-                    SUCCEEDED(cleanup)?"ok":"failed"); return 1;
-    }
-    std::puts("PASS: restricted process reported a zero-capability AppContainer token");
-    std::puts("PASS: restricted canary denied file, loopback, and inert-child access");
+    std::printf("PROFILE CLEANUP: %s\n",SUCCEEDED(cleanup)?"ok":"failed");
+    if (!passed || FAILED(cleanup)) return 1;
     return 0;
 }
