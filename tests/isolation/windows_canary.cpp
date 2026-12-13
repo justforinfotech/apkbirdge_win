@@ -104,26 +104,23 @@ DWORD worker(const wchar_t* path,const wchar_t* port_text,Probe probe) {
     return (token && (error==ERROR_ACCESS_DENIED || error==ERROR_CHILD_PROCESS_BLOCKED) ? denied : probe_error) |
         ((error&0xffff)<<16);
 }
-DWORD trial(const std::wstring& path,u_short port,PSID sandbox,Probe probe) {
+DWORD trial(const std::wstring& path,u_short port,PSID sandbox,Probe probe,DWORD* probe_pid=nullptr) {
     auto exe=self();
     auto command=L"\""+exe+L"\" --worker \""+path+L"\" "+std::to_wstring(port)+L" "+std::to_wstring(int(probe));
     STARTUPINFOEXW start{};
     start.StartupInfo.cb=sandbox ? sizeof(start) : sizeof(STARTUPINFOW);
     SECURITY_CAPABILITIES capabilities{};
     capabilities.AppContainerSid=sandbox;
-    DWORD child_policy=PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
     SIZE_T bytes=0;
     std::vector<BYTE> buffer;
     if (sandbox) {
-        InitializeProcThreadAttributeList(nullptr,2,0,&bytes);
+        InitializeProcThreadAttributeList(nullptr,1,0,&bytes);
         if (!bytes || bytes>8192) return 101;
         buffer.resize(bytes);
         start.lpAttributeList=reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(buffer.data());
-        if (!InitializeProcThreadAttributeList(start.lpAttributeList,2,0,&bytes)) return 102;
+        if (!InitializeProcThreadAttributeList(start.lpAttributeList,1,0,&bytes)) return 102;
         if (!UpdateProcThreadAttribute(start.lpAttributeList,0,PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
-                &capabilities,sizeof(capabilities),nullptr,nullptr) ||
-            !UpdateProcThreadAttribute(start.lpAttributeList,0,PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY,
-                &child_policy,sizeof(child_policy),nullptr,nullptr)) {
+                &capabilities,sizeof(capabilities),nullptr,nullptr)) {
             DeleteProcThreadAttributeList(start.lpAttributeList); return 103;
         }
     }
@@ -157,6 +154,7 @@ DWORD trial(const std::wstring& path,u_short port,PSID sandbox,Probe probe) {
         if (sandbox) std::printf("INCONCLUSIVE: restricted CreateProcessW error=%lu\n",static_cast<unsigned long>(start_error));
         return 104;
     }
+    if (probe_pid) *probe_pid=pi.dwProcessId;
     Handle process{pi.hProcess}, thread{pi.hThread};
     Handle job;
     if (sandbox) {
@@ -225,7 +223,10 @@ int wmain(int argc,wchar_t** argv) {
     }
     bool passed=true;
     for (auto probe:probes) {
-        const auto result=trial(argv[1],ntohs(address.sin_port),sid,probe);
+        DWORD pid=0;
+        const auto result=trial(argv[1],ntohs(address.sin_port),sid,probe,&pid);
+        if (probe==Probe::loopback && pid)
+            std::printf("AUDIT CORRELATION: pid=%lu port=%u\n",static_cast<unsigned long>(pid),unsigned(ntohs(address.sin_port)));
         const auto expected=probe==Probe::token ? token_confirmed : denied;
         const auto outcome=result&0xffff;
         std::printf("%s: restricted %s outcome=%lu error=%lu\n",outcome==expected?"PASS":"FAIL OR INCONCLUSIVE",

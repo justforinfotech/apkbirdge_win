@@ -35,8 +35,26 @@ jobs:
             # The sentinel does not inherit this grant and remains outside the worker folder.
             icacls $worker /grant '*S-1-15-2-1:(OI)(CI)(RX)' 2>&1 | Out-Null
             if ($LASTEXITCODE -ne 0) { throw 'Canary-only ACL setup failed' }
-            & $exe $sentinel
-            if ($LASTEXITCODE -ne 0) { throw 'Canary check failed or was inconclusive' }
+            $start = Get-Date
+            $results = & $exe $sentinel
+            $status = $LASTEXITCODE
+            $correlation = $results | Where-Object { $_ -match '^AUDIT CORRELATION: pid=[0-9]+ port=[0-9]+$' }
+            $results | Where-Object { $_ -notmatch '^AUDIT CORRELATION:' } | Write-Output
+            if ($correlation -match '^AUDIT CORRELATION: pid=([0-9]+) port=([0-9]+)$') {
+              $workerId = [int64]$Matches[1]
+              $workerPort = $Matches[2]
+              try {
+                $found = @(Get-WinEvent -FilterHashtable @{LogName='Security'; Id=5157; StartTime=$start} -MaxEvents 512 -ErrorAction Stop | Where-Object {
+                  $fields = @{}
+                  ([xml]$_.ToXml()).Event.EventData.Data | ForEach-Object { $fields[$_.Name] = $_.'#text' }
+                  ($fields.ProcessID -eq "$workerId" -or $fields.ProcessID -eq ('0x{0:x}' -f $workerId)) -and
+                    $fields.DestAddress -eq '127.0.0.1' -and $fields.DestPort -eq $workerPort
+                })
+                if ($found.Count -gt 0) { Write-Output 'WFP AUDIT: OS recorded a block for the synthetic loopback worker' }
+                else { Write-Output 'WFP AUDIT: no correlated block event observed' }
+              } catch { Write-Output 'WFP AUDIT: no matching events or log unavailable' }
+            }
+            if ($status -ne 0) { throw 'Canary check failed or was inconclusive' }
           } finally {
             Remove-Item -LiteralPath $temp -Recurse -Force
           }
