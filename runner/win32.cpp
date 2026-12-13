@@ -13,7 +13,7 @@ struct State {
     p0::View initial;
     std::function<p0::View()> click;
     HWND label=nullptr, button=nullptr;
-    bool trace=false, armed=false, painted=false;
+    bool trace=false, gui_errors=false, armed=false, painted=false;
     int exit=0;
 };
 std::wstring wide(const std::string& s) {
@@ -55,6 +55,7 @@ LRESULT CALLBACK dispatch(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
         if (msg==WM_DESTROY) { PostQuitMessage(s->exit); return 0; }
     } catch (const std::exception& e) {
         std::fprintf(stderr,"apkbridge: %s\n",e.what());
+        if (s->gui_errors) MessageBoxA(hwnd,e.what(),"APKBridge stopped the APK",MB_OK|MB_ICONWARNING);
         s->exit=1;
         if (msg==WM_CREATE) return -1;
         DestroyWindow(hwnd);
@@ -64,7 +65,7 @@ LRESULT CALLBACK dispatch(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
 }
 }
 
-int window(p0::View initial,std::function<p0::View()> click,const wchar_t* ready_event,bool trace) {
+int window(p0::View initial,std::function<p0::View()> click,const wchar_t* ready_event,bool trace,bool gui_errors) {
     struct ReadyHandle { HANDLE h=nullptr; ~ReadyHandle() { if (h) CloseHandle(h); } } ready;
     if (ready_event) {
         ready.h=OpenEventW(EVENT_MODIFY_STATE,FALSE,ready_event);
@@ -80,6 +81,7 @@ int window(p0::View initial,std::function<p0::View()> click,const wchar_t* ready
     if (!RegisterClassW(&cls)) throw std::runtime_error("could not register window class");
     State state{std::move(initial),std::move(click)};
     state.trace=trace;
+    state.gui_errors=gui_errors;
     HWND hwnd=CreateWindowExW(0,window_class,L"APKBridge P0",WS_OVERLAPPEDWINDOW,
                                CW_USEDEFAULT,CW_USEDEFAULT,340,190,nullptr,nullptr,module,&state);
     if (!hwnd) throw std::runtime_error("could not create fixture window");
