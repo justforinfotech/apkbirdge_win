@@ -1,0 +1,7 @@
+board|Match scoreboard|#131D30|24|18
+panel|Blue team|#29466F|#E9F2FF|36|0
+control|+1|1
+control|-1|-1
+panel|Gold team|#745219|#FFF2CB|36|0
+control|+1|1
+control|-1|-1

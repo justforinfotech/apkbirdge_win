@@ -1,0 +1,7 @@
+board|Away and home|#E6F3EA|36|14
+panel|Away team|#612D57|#FDEBFA|32|10
+control|-2|-2
+control|+2|2
+panel|Home team|#174A36|#E6FFF1|42|5
+control|-1|-1
+control|+3|3

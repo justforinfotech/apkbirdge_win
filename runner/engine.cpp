@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <charconv>
+#include <sstream>
 #include <fstream>
 #include <map>
 #include <stdexcept>
@@ -42,7 +44,57 @@ struct Data {
     }
 };
 
-struct Input { Data dex; std::string launcher; };
+int64_t number(std::string_view field,int64_t lo,int64_t hi,int base=10) {
+    int64_t out=0;
+    auto [p,error]=std::from_chars(field.data(),field.data()+field.size(),out,base);
+    need(error==std::errc{} && p==field.data()+field.size() && out>=lo && out<=hi,"invalid scoreboard number");
+    return out;
+}
+uint32_t color(const std::string& s) {
+    need(s.size()==7 && s.front()=='#',"invalid scoreboard color");
+    return uint32_t(number(std::string_view(s).substr(1),0,0xffffff,16));
+}
+Board read_board(const std::string& data) {
+    need(!data.empty() && data.size()<4096,"invalid scoreboard resource size");
+    std::istringstream file(data);
+    const auto split=[](const std::string& line) {
+        std::vector<std::string> sections;
+        size_t p=0;
+        while (true) {
+            const auto next=line.find('|',p);
+            sections.push_back(line.substr(p,next==std::string::npos ? next : next-p));
+            if (next==std::string::npos) return sections;
+            p=next+1;
+        }
+    };
+    const auto text=[](const std::string& field) {
+        need(!field.empty() && field.size()<=40 && std::all_of(field.begin(),field.end(),
+            [](unsigned char ch){return ch>=32 && ch<127;}),"invalid scoreboard label");
+        return field;
+    };
+    std::string line;
+    std::getline(file,line);
+    auto h=split(line);
+    need(h.size()==5 && h[0]=="board","invalid scoreboard header");
+    Board board{text(h[1]),color(h[2]),int(number(h[3],8,48)),int(number(h[4],8,40)),{}};
+    while (std::getline(file,line)) {
+        auto f=split(line);
+        if (f[0]=="panel") {
+            need(f.size()==6 && board.panels.size()<3,"invalid scoreboard panel");
+            board.panels.push_back({text(f[1]),color(f[2]),color(f[3]),int(number(f[4],16,56)),
+                                   int32_t(number(f[5],-1000,1000)),{}});
+        } else {
+            need(f[0]=="control" && f.size()==3 && !board.panels.empty() && board.panels.back().actions.size()<3,
+                "invalid scoreboard control");
+            board.panels.back().actions.push_back({text(f[1]),int32_t(number(f[2],-100,100))});
+        }
+    }
+    need(!board.panels.empty() && std::all_of(board.panels.begin(),board.panels.end(),
+         [](const Panel& p){return !p.actions.empty();}),"scoreboard has no actionable panels");
+    return board;
+}
+
+struct Input { Data dex; std::string launcher; std::optional<Board> board; };
 Input load(const std::filesystem::path& path) {
     constexpr size_t cap=1024*1024;
     std::ifstream f(path,std::ios::binary | std::ios::ate);
@@ -56,14 +108,30 @@ Input load(const std::filesystem::path& path) {
     auto it=std::find_if(std::begin(kApprovedFixtures),std::end(kApprovedFixtures),
                          [&](const auto& row) { return row.sha256==dig; });
     need(it!=std::end(kApprovedFixtures),"unapproved APK SHA-256");
-    // The build places an uncompressed classes.dex first. Read that one entry only,
+    // The build places an uncompressed classes.dex first. Read it
     // from the same bytes admitted above. No generic ZIP decompressor or extraction.
     need(apk.u32(0)==0x04034b50 && !apk.u16(6) && !apk.u16(8),"parse error: expected stored DEX entry");
     auto n=apk.u32(18);
     need(n==apk.u32(22) && apk.u16(26)==11 && apk.has(30,"classes.dex"),"parse error: DEX entry name or size");
     size_t start=41u+apk.u16(28);
     apk.bounds(start,n);
-    return {{std::vector<uint8_t>(apk.bytes.begin()+start,apk.bytes.begin()+start+n)},std::string(it->launcher)};
+    std::optional<Board> board;
+    // After hash admission, scan local headers for the one documented, stored raw resource.
+    // Stop at the APK Signing Block or central directory. This never extracts files.
+    size_t p=start+n;
+    while (p<=apk.bytes.size()-4 && apk.u32(p)==0x04034b50) {
+        apk.bounds(p,30);
+        const size_t length=apk.u16(p+26), body=p+30+length+apk.u16(p+28), size=apk.u32(p+18);
+        apk.bounds(p+30,length);
+        apk.bounds(body,size);
+        need(!(apk.u16(p+6)&8),"unexpected fixture ZIP data descriptor");
+        if (length==17 && apk.has(p+30,"res/raw/board.txt")) {
+            need(!board && apk.u16(p+8)==0 && size==apk.u32(p+22) && size<4096,"invalid scoreboard entry");
+            board=read_board(std::string(apk.bytes.begin()+body,apk.bytes.begin()+body+size));
+        }
+        p=body+size;
+    }
+    return {{std::vector<uint8_t>(apk.bytes.begin()+start,apk.bytes.begin()+start+n)},std::string(it->launcher),std::move(board)};
 }
 
 struct Method { std::string owner, name, sig; size_t code=0; };
@@ -162,7 +230,13 @@ struct Engine::Impl {
     std::string launcher;
     std::vector<Object> heap;
     Ref root{0}, label{0}, push{0};
-    explicit Impl(Input input) : dex(std::move(input.dex)), launcher(std::move(input.launcher)) {
+    std::optional<Board> scoreboard;
+    const Method* score_callback=nullptr;
+    explicit Impl(Input input) : dex(std::move(input.dex)), launcher(std::move(input.launcher)), scoreboard(std::move(input.board)) {
+        if (scoreboard) {
+            score_callback=&dex.entry("Lorg/apkbridge/fixture/ScoreMath;","apply","(II)I");
+            return;
+        }
         auto app=allocate(launcher);
         run(dex.entry(launcher,"<init>","()V"),{app},0);
         run(dex.entry(launcher,"onCreate",as_bundle),{app,Value{}},0);
@@ -304,6 +378,11 @@ struct Engine::Impl {
                 result=target.code ? run(target,params,depth+1) : bridge(op,target,params);
                 pending=!std::holds_alternative<std::monostate>(result); break;
             }
+            case 0xb0: {
+                auto lhs=uint32_t(std::get<int32_t>(r.at(aa)));
+                auto rhs=uint32_t(std::get<int32_t>(r.at(bb)));
+                r.at(aa)=std::bit_cast<int32_t>(lhs+rhs); break;
+            }
             case 0xd8: {
                 const auto arg=next();
                 const auto lhs=uint32_t(std::get<int32_t>(r.at(arg&255u)));
@@ -319,6 +398,7 @@ struct Engine::Impl {
 Engine::Engine(const std::filesystem::path& apk) : impl_(std::make_unique<Impl>(load(apk))) {}
 Engine::~Engine()=default;
 View Engine::view() const {
+    if (impl_->scoreboard) fail("use scoreboard view for this resource");
     auto& label=impl_->object(impl_->label);
     auto& button=impl_->object(impl_->push);
     auto& root=impl_->object(impl_->root);
@@ -332,4 +412,10 @@ View Engine::view() const {
     return view;
 }
 void Engine::click() { impl_->clicked(); }
+const std::optional<Board>& Engine::board() const { return impl_->scoreboard; }
+void Engine::click(size_t panel,size_t action) {
+    need(impl_->scoreboard.has_value(),"scoreboard resource missing");
+    auto& p=impl_->scoreboard->panels.at(panel);
+    p.score=std::get<int32_t>(impl_->run(*impl_->score_callback,{p.score,p.actions.at(action).delta},0));
+}
 }

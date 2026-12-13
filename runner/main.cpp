@@ -9,14 +9,30 @@
 #include <windows.h>
 int wmain(int argc,wchar_t** argv) {
     using View=std::wstring_view;
-    constexpr View style=L"--style", headless=L"--headless", ready=L"--ready-event", trace=L"--trace-clicks", gui=L"--gui-child";
+    constexpr View board=L"--board", style=L"--style", headless=L"--headless", ready=L"--ready-event", trace=L"--trace-clicks", gui=L"--gui-child";
     const bool child=argc==3 && View(argv[2])==gui;
 #else
 int main(int argc,char** argv) {
     using View=std::string_view;
-    constexpr View style="--style", headless="--headless";
+    constexpr View board="--board", style="--style", headless="--headless";
 #endif
     try {
+        if (argc==3 && View(argv[1])==board) {
+            p0::Engine engine(argv[2]);
+            const auto& v=engine.board();
+            if (!v) throw std::runtime_error("expected scoreboard resource");
+            std::cout<<v->title<<'|'<<std::hex<<v->background<<std::dec<<'|'<<v->padding<<'|'<<v->spacing<<'\n';
+            for (const auto& p:v->panels) {
+                std::cout<<p.label<<'|'<<std::hex<<p.background<<'|'<<p.foreground<<std::dec<<'|'<<p.font;
+                for (const auto& a:p.actions) std::cout<<'|'<<a.label<<':'<<a.delta;
+                std::cout<<'\n';
+            }
+            const auto scores=[&] { for (const auto& p:v->panels) std::cout<<p.score<<' '; std::cout<<'\n'; };
+            scores();
+            for (size_t i=0;i<v->panels.size();++i)
+                for (size_t j=0;j<v->panels[i].actions.size();++j) { engine.click(i,j); scores(); }
+            return 0;
+        }
         if (argc==3 && View(argv[1])==style) {
             p0::Engine engine(argv[2]);
             auto appearance=engine.view().style;
@@ -41,6 +57,7 @@ int main(int argc,char** argv) {
 #ifdef _WIN32
         if (child || argc==2 || (argc==3 && View(argv[2])==trace) || (argc==4 && View(argv[2])==ready)) {
             p0::Engine engine(argv[1]);
+            if (engine.board()) return scoreboard_window(engine);
             return window(engine.view(),[&] { engine.click(); return engine.view(); },
                           argc==4 ? argv[3] : nullptr, argc==3 && !child, child);
         }

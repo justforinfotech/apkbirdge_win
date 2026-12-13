@@ -4,6 +4,7 @@
 #include <optional>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace p0 {
 struct BoxStyle {
@@ -20,6 +21,21 @@ struct View {
     std::optional<ScreenStyle> style{};
 };
 
+struct Action { std::string label; int32_t delta; };
+struct Panel {
+    std::string label;
+    uint32_t background, foreground;
+    int font;
+    int32_t score;
+    std::vector<Action> actions;
+};
+struct Board {
+    std::string title;
+    uint32_t background;
+    int padding, spacing;
+    std::vector<Panel> panels;
+};
+
 class Engine {
 public:
     explicit Engine(const std::filesystem::path& apk);
@@ -28,6 +44,8 @@ public:
     Engine& operator=(const Engine&) = delete;
     View view() const;
     void click();
+    const std::optional<Board>& board() const;
+    void click(size_t panel, size_t action);
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

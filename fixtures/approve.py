@@ -10,7 +10,7 @@ sdk = Path(os.environ["ANDROID_SDK_ROOT"])
 aapt = sdk / "build-tools/35.0.0/aapt2"
 root = Path("out/fixtures")
 rows = []
-for name in ("a", "b", "unsupported", "styled-a", "styled-b"):
+for name in ("a", "b", "unsupported", "styled-a", "styled-b", "score-a", "score-b"):
     apk = root / (name + ".apk")
     badging = subprocess.run([str(aapt), "dump", "badging", str(apk)], check=True,
                              text=True, stdout=subprocess.PIPE).stdout

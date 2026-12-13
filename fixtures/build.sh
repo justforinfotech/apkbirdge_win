@@ -17,10 +17,20 @@ if [[ ! -e "$KEY" ]]; then
         -storepass fixture-only -keypass fixture-only -alias fixture \
         -dname 'CN=APKBridge P0 Fixture' -keyalg RSA -keysize 2048 -validity 3650)
 fi
-for name in a b unsupported styled-a styled-b; do
+for name in a b unsupported styled-a styled-b score-a score-b; do
     temp="out/fixtures/$name-build"
     rm -rf -- "$temp"
     mkdir -p "$temp/classes" "$temp/dex"
+    if [[ "$name" == score-* ]]; then
+        mode=${name#score-}
+        "$TOOLS/aapt2" compile --dir "fixtures/score/$mode" -o "$temp/resources.zip"
+        "$TOOLS/aapt2" link -I "$PLATFORM/android.jar" --manifest fixtures/AndroidManifest.xml \
+            --java "$temp" -o "$temp/manifest.apk" "$temp/resources.zip"
+        javac --release 8 -classpath "$PLATFORM/android.jar" -d "$temp/classes" \
+            fixtures/score/src/org/apkbridge/fixture/*.java "$temp/org/apkbridge/fixture/R.java"
+        mapfile -t classes < <(find "$temp/classes" -name '*.class' | sort)
+        "$TOOLS/d8" --release --min-api 23 --lib "$PLATFORM/android.jar" --output "$temp/dex" "${classes[@]}"
+    else
     case "$name" in
         a|styled-a|styled-b) expr='n + 1';;
         b) expr='n + 2';;
@@ -38,6 +48,7 @@ for name in a b unsupported styled-a styled-b; do
     "$TOOLS/d8" --release --min-api 23 --lib "$PLATFORM/android.jar" --output "$temp/dex" \
         "$temp/classes/org/apkbridge/fixture/CounterActivity.class" "$temp/classes/org/apkbridge/fixture/Step.class"
     "$TOOLS/aapt2" link -I "$PLATFORM/android.jar" --manifest fixtures/AndroidManifest.xml -o "$temp/manifest.apk"
+    fi
     python3 fixtures/package.py "$temp"
     "$TOOLS/zipalign" -f -P 16 4 "$temp/unsigned.apk" "$temp/aligned.apk"
     "$TOOLS/apksigner" sign --ks "$KEY" --ks-pass pass:fixture-only --key-pass pass:fixture-only \
