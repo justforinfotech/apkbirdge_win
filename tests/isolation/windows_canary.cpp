@@ -111,16 +111,19 @@ DWORD trial(const std::wstring& path,u_short port,PSID sandbox,Probe probe) {
     start.StartupInfo.cb=sandbox ? sizeof(start) : sizeof(STARTUPINFOW);
     SECURITY_CAPABILITIES capabilities{};
     capabilities.AppContainerSid=sandbox;
+    DWORD child_policy=PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
     SIZE_T bytes=0;
     std::vector<BYTE> buffer;
     if (sandbox) {
-        InitializeProcThreadAttributeList(nullptr,1,0,&bytes);
+        InitializeProcThreadAttributeList(nullptr,2,0,&bytes);
         if (!bytes || bytes>8192) return 101;
         buffer.resize(bytes);
         start.lpAttributeList=reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(buffer.data());
-        if (!InitializeProcThreadAttributeList(start.lpAttributeList,1,0,&bytes)) return 102;
+        if (!InitializeProcThreadAttributeList(start.lpAttributeList,2,0,&bytes)) return 102;
         if (!UpdateProcThreadAttribute(start.lpAttributeList,0,PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
-                &capabilities,sizeof(capabilities),nullptr,nullptr)) {
+                &capabilities,sizeof(capabilities),nullptr,nullptr) ||
+            !UpdateProcThreadAttribute(start.lpAttributeList,0,PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY,
+                &child_policy,sizeof(child_policy),nullptr,nullptr)) {
             DeleteProcThreadAttributeList(start.lpAttributeList); return 103;
         }
     }
