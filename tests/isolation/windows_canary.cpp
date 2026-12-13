@@ -92,8 +92,19 @@ DWORD trial(const std::wstring& path,u_short port,PSID sandbox) {
     const auto syspath=GetSystemDirectoryW(system,MAX_PATH);
     wchar_t win[MAX_PATH]{};
     const auto winlen=GetWindowsDirectoryW(win,MAX_PATH);
-    std::wstring minimal_env=L"SystemRoot=";
     if (!winlen || winlen>=MAX_PATH) return 108;
+    wchar_t local[MAX_PATH]{};
+    const auto locallen=GetEnvironmentVariableW(L"LOCALAPPDATA",local,MAX_PATH);
+    if (!locallen || locallen>=MAX_PATH || locallen<4 || local[1]!=L':' || local[2]!=L'\\') {
+        std::puts("INCONCLUSIVE: required local profile directory unavailable");
+        return 109;
+    }
+    // Supply only the documented system root and local profile directory to the
+    // synthetic process. An environment entry carries no handle or grant.
+    std::wstring minimal_env=L"LOCALAPPDATA=";
+    minimal_env+=local;
+    minimal_env.push_back(L'\0');
+    minimal_env+=L"SystemRoot=";
     minimal_env+=win;
     minimal_env.push_back(L'\0');
     const DWORD options=CREATE_NO_WINDOW|CREATE_SUSPENDED|CREATE_UNICODE_ENVIRONMENT|
