@@ -2,7 +2,7 @@ name: Build Windows x64 EXE
 
 on:
   push:
-    branches: [main, p0/mouse-launcher, p3/windows-integration]
+    branches: [main, p0/mouse-launcher, p3/windows-integration, p4/apk-inspection]
     paths:
       - '.github/workflows/build-windows-exe.yml'
       - 'CMakeLists.txt'
@@ -72,7 +72,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build build/windows --config Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($suite in 'headless','styles','scoreboards','matches') {
+          foreach ($suite in 'headless','styles','scoreboards','matches','inspection') {
             python "tests/$suite.py" build/windows/Release/apkbridge.exe out/fixtures
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }

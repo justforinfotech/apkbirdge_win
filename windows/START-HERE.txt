@@ -21,3 +21,15 @@ This build accepts only the signed test APKs produced with it. Do not mix
 files from different Actions runs or older bundles, even with the same name.
 The launcher remembers file locations for the current Windows user. If you
 move a file, remove its old entry and add it from its new location.
+
+Inspect APK... checks a local file's size, ZIP header and fingerprint without
+opening the APK as an app or extracting its contents. Add APK checks it first
+and lists non-matching files as Inspect only without running them. A ZIP header does not establish
+validity or compatibility. Only matched original fixtures run.
+
+debug.log records launcher and runner activity; crash.log is created if the
+launcher captures an actual fatal error. Logs are next to the EXEs, limited
+to 128 KiB each, and restart from empty at the limit. They do not include
+selected file paths, hashes or app contents. If the folder cannot be written,
+the launcher warns and still works. Forced kill and some Windows failures
+cannot be logged.

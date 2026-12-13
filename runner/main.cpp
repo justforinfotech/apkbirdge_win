@@ -1,22 +1,37 @@
 #include "engine.hpp"
+#include "inspection.hpp"
 #include <cstdio>
 #include <iostream>
 #include <string_view>
 
 #ifdef _WIN32
 #include "window.hpp"
+#include "diagnostics.hpp"
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 int wmain(int argc,wchar_t** argv) {
     using View=std::wstring_view;
     constexpr View match=L"--match", board=L"--board", style=L"--style", headless=L"--headless", ready=L"--ready-event", trace=L"--trace-clicks", gui=L"--gui-child";
     const bool child=argc==3 && View(argv[2])==gui;
+    if (child) {
+        diagnostic::enable();
+        diagnostic::write(diagnostic::File::debug,"runner started for launcher");
+    }
 #else
 int main(int argc,char** argv) {
     using View=std::string_view;
     constexpr View match="--match", board="--board", style="--style", headless="--headless";
 #endif
     try {
+#ifdef _WIN32
+        if (argc==3 && View(argv[1])==L"--inspect") {
+#else
+        if (argc==3 && View(argv[1])=="--inspect") {
+#endif
+            const auto info=p0::inspect(argv[2]);
+            std::cout<<p0::inspection_code(info.code)<<'\n'<<info.bytes<<'\n'<<info.sha256<<'\n';
+            return 0;
+        }
         if (argc==3 && View(argv[1])==match) {
             p0::Engine engine(argv[2]);
             const auto& data=engine.board();
@@ -78,6 +93,7 @@ int main(int argc,char** argv) {
 #ifdef _WIN32
         if (child || argc==2 || (argc==3 && View(argv[2])==trace) || (argc==4 && View(argv[2])==ready)) {
             p0::Engine engine(argv[1]);
+            if (child) diagnostic::write(diagnostic::File::debug,"fixture loaded and execution admitted");
             if (engine.board()) return scoreboard_window(engine);
             return window(engine.view(),[&] { engine.click(); return engine.view(); },
                           argc==4 ? argv[3] : nullptr, argc==3 && !child, child);
@@ -89,7 +105,14 @@ int main(int argc,char** argv) {
         return 2;
     } catch (const std::exception& e) {
         #ifdef _WIN32
-        if (child) MessageBoxA(nullptr,e.what(),"APKBridge could not open the APK",MB_OK|MB_ICONWARNING);
+        if (child) {
+            const std::string_view what=e.what();
+            if (what.starts_with("unapproved APK")) diagnostic::write(diagnostic::File::debug,"execution blocked: fixture not admitted");
+            else if (what.starts_with("unsupported ")) diagnostic::write(diagnostic::File::debug,"execution blocked: unsupported feature");
+            else if (what=="cannot open fixture APK" || what=="cannot read fixture APK") diagnostic::write(diagnostic::File::debug,"runner could not read fixture");
+            else diagnostic::failure("runner terminated after unexpected startup or load error");
+            MessageBoxA(nullptr,e.what(),"APKBridge could not open the APK",MB_OK|MB_ICONWARNING);
+        }
 #endif
         std::cerr<<"apkbridge: "<<e.what()<<'\n';
         return 1;

@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <utility>
 #include "window.hpp"
+#include "diagnostics.hpp"
 
 namespace {
 constexpr int label_id=1001, button_id=1002;
@@ -118,8 +119,11 @@ LRESULT CALLBACK dispatch(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
             s->painted=true;
             return result;
         }
-        if (msg==WM_DESTROY) { PostQuitMessage(s->exit); return 0; }
+        if (msg==WM_DESTROY) { diagnostic::write(diagnostic::File::debug,"fixture window closed"); PostQuitMessage(s->exit); return 0; }
     } catch (const std::exception& e) {
+        if (std::string_view(e.what()).starts_with("unsupported "))
+            diagnostic::write(diagnostic::File::debug,"fixture stopped: unsupported opcode or API");
+        else diagnostic::failure("fixture stopped after window or callback error");
         std::fprintf(stderr,"apkbridge: %s\n",e.what());
         if (s->gui_errors) MessageBoxA(hwnd,e.what(),"APKBridge stopped the APK",MB_OK|MB_ICONWARNING);
         s->exit=1;
@@ -164,6 +168,7 @@ int window(p0::View initial,std::function<p0::View()> click,const wchar_t* ready
                                CW_USEDEFAULT,CW_USEDEFAULT,width,height,nullptr,nullptr,module,&state);
     if (!hwnd) throw std::runtime_error("could not create fixture window");
     ShowWindow(hwnd,SW_SHOW);
+    diagnostic::write(diagnostic::File::debug,"fixture window shown");
     if (!RedrawWindow(hwnd,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW|RDW_ALLCHILDREN) || !state.painted || !state.armed)
         throw std::runtime_error("first paint or button arming failed");
     if (ready.h && !SetEvent(ready.h)) throw std::runtime_error("could not signal readiness");

@@ -3,8 +3,11 @@
 #include <windows.h>
 #include <commdlg.h>
 #include "engine.hpp"
+#include "inspection.hpp"
+#include "diagnostics.hpp"
 #include <algorithm>
 #include <filesystem>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -14,11 +17,12 @@ constexpr wchar_t class_name[]=L"APKBridgeLibraryP0";
 constexpr wchar_t key_path[]=L"Software\\APKBridge\\P0";
 constexpr wchar_t list_value[]=L"SavedApkPaths";
 constexpr size_t limit=64, max_chars=1u<<18;
-enum : int { list_id=100, add_id, open_id, remove_id };
+enum : int { list_id=100, add_id, open_id, remove_id, inspect_id };
 using Paths=std::vector<std::wstring>;
 struct State {
     Paths paths;
-    HWND list=nullptr, open=nullptr, remove=nullptr;
+    HWND list=nullptr, open=nullptr, remove=nullptr, status=nullptr;
+    std::map<std::wstring,p0::Inspection::Code> inspected;
 };
 void warn(HWND hwnd,const wchar_t* body) {
     MessageBoxW(hwnd,body,L"APKBridge P0",MB_OK|MB_ICONWARNING);
@@ -81,18 +85,41 @@ std::wstring choose(HWND hwnd) {
     dialog.lpstrFile=path.data();
     dialog.nMaxFile=DWORD(path.size());
     if (std::filesystem::is_directory(sample_folder)) dialog.lpstrInitialDir=sample_folder.c_str();
-    dialog.lpstrTitle=L"Choose a supported APK";
+    dialog.lpstrTitle=L"Choose an APK";
     dialog.Flags=OFN_EXPLORER|OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR|OFN_HIDEREADONLY;
     if (GetOpenFileNameW(&dialog)) return path.data();
     if (CommDlgExtendedError()) throw std::runtime_error("Cannot open the Windows file picker.");
     return {};
 }
 
-void launch(const std::wstring& path) {
+void show_inspection(HWND hwnd,const std::wstring& path,const p0::Inspection& info) {
+    using Code=p0::Inspection;
+    const auto log=p0::inspection_code(info.code);
+    const bool logged=diagnostic::write(diagnostic::File::debug,log);
+    std::wstring text=L"Static inspection only. No code was run.\n\n";
+    switch (info.code) {
+    case Code::approved: text+=L"This file matches an approved fixture for this build."; break;
+    case Code::other_zip: text+=L"ZIP header found. This file does not match this build's approved fixtures. It may be from a different build or may be an unrelated file. No compatibility conclusion was made."; break;
+    case Code::not_zip: text+=L"No ZIP local header was found. This is not an approved fixture."; break;
+    case Code::too_large: text+=L"Inspection is limited to files of 32 MiB or less. This file was not examined."; break;
+    case Code::unreadable: text+=L"Cannot read this local regular file. Network paths, linked locations and offline files are not inspected."; break;
+    }
+    if (!info.sha256.empty()) {
+        text+=L"\n\nSize: "+std::to_wstring(info.bytes)+L" bytes\nSHA-256: "+std::wstring(info.sha256.begin(),info.sha256.end());
+    }
+    if (!path.empty() && info.code==Code::other_zip)
+        text+=L"\n\nTo run a fixture, select it from this ZIP's fixtures folder.";
+    if (!logged) text+=L"\n\nCould not write debug.log in the launcher folder.";
+    MessageBoxW(hwnd,text.c_str(),L"APK inspection",MB_OK|MB_ICONINFORMATION);
+}
+
+void launch(const std::wstring& path,bool inspected=false) {
     if (!std::filesystem::path(path).is_absolute() || path.find(L'\"')!=std::wstring::npos || path.back()==L'\\')
         throw std::runtime_error("Invalid APK path.");
     // Report errors before adding the entry. The runner independently rechecks admission.
+    if (!inspected && p0::inspect(path).code!=p0::Inspection::approved) throw std::runtime_error("unapproved APK SHA-256");
     p0::Engine probe(path);
+    diagnostic::write(diagnostic::File::debug,"approved fixture passed loader admission");
     auto runner=launcher_folder()/L"apkbridge.exe";
     if (!std::filesystem::is_regular_file(runner)) throw std::runtime_error("The APK runner is missing. Extract the entire bundle again.");
     auto cmd=L"\""+runner.wstring()+L"\" \""+path+L"\" --gui-child";
@@ -100,22 +127,30 @@ void launch(const std::wstring& path) {
     PROCESS_INFORMATION pi{};
     if (!CreateProcessW(runner.c_str(),cmd.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,nullptr,&si,&pi))
         throw std::runtime_error("Windows could not start the APK runner.");
+    diagnostic::write(diagnostic::File::debug,"runner process started");
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
 }
 
 int selected(const State& s) { return int(SendMessageW(s.list,LB_GETCURSEL,0,0)); }
+bool can_run(const State& s,size_t i) {
+    auto it=s.inspected.find(s.paths.at(i));
+    return it!=s.inspected.end() && it->second==p0::Inspection::approved;
+}
 void buttons(const State& s) {
     const auto i=selected(s);
-    const BOOL valid=i>=0 && size_t(i)<s.paths.size();
-    EnableWindow(s.open,valid);
+    const bool valid=i>=0 && size_t(i)<s.paths.size();
+    EnableWindow(s.open,valid && can_run(s,size_t(i)));
     EnableWindow(s.remove,valid);
 }
 void redraw(const State& s,int selection=-1) {
     SendMessageW(s.list,LB_RESETCONTENT,0,0);
     int extent=0;
     for (const auto& path:s.paths) {
-        std::wstring row=std::filesystem::path(path).filename().wstring()+L"   |   "+path;
+        auto mode=s.inspected.find(path);
+        const wchar_t* status=mode==s.inspected.end() ? L"Select to check" :
+            mode->second==p0::Inspection::approved ? L"Runnable fixture" : L"Inspect only";
+        std::wstring row=std::filesystem::path(path).filename().wstring()+L"  |  "+status;
         SendMessageW(s.list,LB_ADDSTRING,0,reinterpret_cast<LPARAM>(row.c_str()));
         extent=std::max(extent,int(row.size())*8);
     }
@@ -142,45 +177,75 @@ LRESULT CALLBACK dispatch(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
     try {
         if (msg==WM_CREATE) {
             control(hwnd,L"STATIC",L"APKBridge P0  |  Saved APKs",SS_LEFT,0,16,16,610,22);
-            control(hwnd,L"STATIC",L"Supports the bundled test APKs only. Files stay in their original folder.",SS_LEFT,0,16,43,610,20);
+            control(hwnd,L"STATIC",L"Run bundled fixtures only. Inspect APK does not execute an app.",SS_LEFT,0,16,43,610,20);
             s->list=control(hwnd,L"LISTBOX",L"",WS_BORDER|WS_VSCROLL|WS_HSCROLL|LBS_NOTIFY|WS_TABSTOP,list_id,16,74,588,184);
             control(hwnd,L"BUTTON",L"Add APK...",BS_PUSHBUTTON|WS_TABSTOP,add_id,16,270,122,34);
             s->open=control(hwnd,L"BUTTON",L"Open",BS_PUSHBUTTON|WS_TABSTOP,open_id,150,270,106,34);
             s->remove=control(hwnd,L"BUTTON",L"Remove",BS_PUSHBUTTON|WS_TABSTOP,remove_id,268,270,106,34);
+            control(hwnd,L"BUTTON",L"Inspect APK...",BS_PUSHBUTTON|WS_TABSTOP,inspect_id,386,270,130,34);
+            s->status=control(hwnd,L"STATIC",L"Select any local APK to inspect it.",SS_LEFT,0,16,316,588,20);
             redraw(*s);
             return 0;
         }
         if (msg==WM_COMMAND) {
             const int id=LOWORD(w), notification=HIWORD(w), i=selected(*s);
-            if (id==list_id && notification==LBN_SELCHANGE) { buttons(*s); return 0; }
+            if (id==list_id && notification==LBN_SELCHANGE) {
+                if (i>=0 && size_t(i)<s->paths.size() && !s->inspected.contains(s->paths[size_t(i)])) {
+                    auto status=p0::inspect(s->paths[size_t(i)]).code;
+                    s->inspected[s->paths[size_t(i)]]=status;
+                    redraw(*s,i);
+                } else buttons(*s);
+                return 0;
+            }
             const bool valid=i>=0 && size_t(i)<s->paths.size();
+            if (id==inspect_id && notification==BN_CLICKED) {
+                auto path=choose(hwnd);
+                if (!path.empty()) show_inspection(hwnd,path,p0::inspect(path));
+                return 0;
+            }
             if (id==add_id && notification==BN_CLICKED) {
                 auto path=choose(hwnd);
                 if (path.empty()) return 0;
+                auto info=p0::inspect(path);
+                const bool logged=diagnostic::write(diagnostic::File::debug,p0::inspection_code(info.code));
                 auto same=std::find_if(s->paths.begin(),s->paths.end(),[&](const auto& item) {
                     return CompareStringOrdinal(item.c_str(),-1,path.c_str(),-1,TRUE)==CSTR_EQUAL;
                 });
-                if (same!=s->paths.end()) {
-                    launch(*same);
-                    redraw(*s,int(same-s->paths.begin()));
-                } else {
+                size_t index=size_t(same-s->paths.begin());
+                if (same==s->paths.end()) {
                     if (s->paths.size()>=limit) throw std::runtime_error("The list is full. Remove an entry before adding another.");
                     Paths added=s->paths;
                     added.push_back(path);
-                    launch(path);
-                    try { store(added); }
-                    catch (const std::exception&) { throw std::runtime_error("The APK opened but could not be saved in the list."); }
+                    store(added);
                     s->paths=std::move(added);
-                    redraw(*s,int(s->paths.size())-1);
+                }
+                s->inspected[s->paths[index]]=info.code;
+                redraw(*s,int(index));
+                if (info.code==p0::Inspection::approved) {
+                    SetWindowTextW(s->status,logged ? L"Starting the approved fixture..." : L"Starting fixture; debug.log unavailable.");
+                    launch(path,true);
+                } else {
+                    SetWindowTextW(s->status,logged ? L"Added for inspection only. No code ran. See debug.log." :
+                         L"Added for inspection only. No code ran; debug.log unavailable.");
                 }
                 return 0;
             }
-            if (valid && ((id==open_id && notification==BN_CLICKED) || (id==list_id && notification==LBN_DBLCLK))) {
-                launch(s->paths[size_t(i)]);
+            if (valid && can_run(*s,size_t(i)) && ((id==open_id && notification==BN_CLICKED) || (id==list_id && notification==LBN_DBLCLK))) {
+                const auto& path=s->paths[size_t(i)];
+                const auto info=p0::inspect(path);
+                if (info.code!=p0::Inspection::approved) {
+                    s->inspected[path]=info.code;
+                    redraw(*s,i);
+                    diagnostic::write(diagnostic::File::debug,p0::inspection_code(info.code));
+                    SetWindowTextW(s->status,L"File changed or moved. No code ran; see debug.log.");
+                    return 0;
+                }
+                launch(path,true);
                 return 0;
             }
             if (valid && id==remove_id && notification==BN_CLICKED) {
                 Paths edited=s->paths;
+                s->inspected.erase(edited[size_t(i)]);
                 edited.erase(edited.begin()+i);
                 store(edited);
                 s->paths=std::move(edited);
@@ -190,11 +255,18 @@ LRESULT CALLBACK dispatch(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
         }
         if (msg==WM_DESTROY) { PostQuitMessage(0); return 0; }
     } catch (const std::exception& e) {
-        if (std::string_view(e.what())=="unapproved APK SHA-256" || std::string_view(e.what())=="unapproved APK size")
-            warn(hwnd,L"This APK is not supported. Choose an unchanged APK from the bundled fixtures folder.");
+        const std::string_view what=e.what();
+        if (what=="unapproved APK SHA-256" || what=="unapproved APK size") {
+            diagnostic::write(diagnostic::File::debug,"execution blocked: fixture not admitted");
+            warn(hwnd,L"The file no longer matches an approved fixture. Choose a sample from this bundle.");
+        } else if (what.starts_with("unsupported ")) {
+            diagnostic::write(diagnostic::File::debug,"approved fixture blocked: unsupported runtime feature");
+            warn(hwnd,L"The fixture is approved, but it requests a feature this runner does not support.");
+        }
         else if (std::string_view(e.what())=="cannot open fixture APK")
             warn(hwnd,L"The APK could not be opened. If it moved, remove this entry and add it from its new location.");
         else {
+            diagnostic::write(diagnostic::File::debug,"launcher operation failed; launcher recovered");
             const std::string message=e.what();
             warn(hwnd,std::wstring(message.begin(),message.end()).c_str());
         }
@@ -213,6 +285,8 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show) {
         CloseHandle(one);
         return 0;
     }
+    diagnostic::enable();
+    const bool logging=diagnostic::write(diagnostic::File::debug,"launcher opened");
     State state;
     try { state.paths=restore(); }
     catch (const std::exception&) {
@@ -228,9 +302,10 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show) {
     cls.lpszClassName=class_name;
     if (!RegisterClassW(&cls)) { warn(nullptr,L"Cannot register the launcher window."); CloseHandle(one); return 1; }
     HWND hwnd=CreateWindowExW(0,class_name,L"APKBridge Launcher",WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,
-        CW_USEDEFAULT,CW_USEDEFAULT,632,358,nullptr,nullptr,instance,&state);
+        CW_USEDEFAULT,CW_USEDEFAULT,632,387,nullptr,nullptr,instance,&state);
     if (!hwnd) { CloseHandle(one); return 1; }
     ShowWindow(hwnd,show);
+    if (!logging) warn(hwnd,L"Cannot write logs in this launcher folder. The app can still run. To keep logs, extract the entire ZIP to a writable local folder.");
     MSG event{};
     BOOL rc;
     while ((rc=GetMessageW(&event,nullptr,0,0))>0) {

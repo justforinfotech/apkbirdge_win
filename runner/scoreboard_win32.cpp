@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 #include "window.hpp"
+#include "diagnostics.hpp"
 
 namespace {
 constexpr wchar_t class_name[]=L"APKBridgeBoard";
@@ -161,8 +162,9 @@ LRESULT CALLBACK board_handler(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
             EndPaint(hwnd,&draw);
             return 0;
         }
-        if (msg==WM_DESTROY) { PostQuitMessage(s->status); return 0; }
+        if (msg==WM_DESTROY) { diagnostic::write(diagnostic::File::debug,"fixture window closed"); PostQuitMessage(s->status); return 0; }
     } catch(const std::exception& error) {
+        diagnostic::failure("scoreboard stopped after window or callback error");
         MessageBoxA(hwnd,error.what(),"APKBridge scoreboard",MB_OK|MB_ICONWARNING);
         s->status=1;
         if (msg==WM_CREATE) return -1;
@@ -192,6 +194,7 @@ int scoreboard_window(p0::Engine& engine) {
         size.right-size.left,size.bottom-size.top,nullptr,nullptr,instance,&state);
     if (!hwnd) throw std::runtime_error("could not create scoreboard window");
     ShowWindow(hwnd,SW_SHOW);
+    diagnostic::write(diagnostic::File::debug,"fixture window shown");
     MSG msg{};
     BOOL rc;
     while ((rc=GetMessageW(&msg,nullptr,0,0))>0) {
