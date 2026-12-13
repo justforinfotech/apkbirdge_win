@@ -67,7 +67,7 @@ jobs:
           $src = Join-Path $PWD 'tests/wasm-owned'
           python "$src/embed.py" "$src/worker.wasm" "$out/worker_bytes.h"
           if ($LASTEXITCODE -ne 0) { throw 'Worker embedding failed' }
-          Copy-Item -LiteralPath @("$src/host.cpp", "$src/preview.cpp") -Destination $out
+          Copy-Item -LiteralPath @("$src/host.cpp", "$src/preview.cpp", "$src/input.hpp") -Destination $out
           Copy-Item "$api/lib/wasmtime.dll" "$out/wasmtime.dll"
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
           $vs = & $vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
@@ -142,7 +142,7 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: github.ref == 'refs/heads/research/wasm-owned-launcher'
         with:
-          name: APKBridge-Owned-Counter-Preview-Windows-x64
+          name: APKBridge-Owned-Counter-Preview-Large-APK-Windows-x64
           path: ${{ runner.temp }}/APKBridge-Owned-Counter-Preview
           if-no-files-found: error
           retention-days: 30

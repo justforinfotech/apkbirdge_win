@@ -6,13 +6,12 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include "input.hpp"
 
 int run_owned_dex(const std::vector<uint8_t>& data,int seed,int kind,std::string* output_text);
 namespace {
 constexpr wchar_t klass[]=L"APKBridgeOwnedWasm";
 constexpr int open_id=100, step_id=101, reset_id=102;
-constexpr DWORD cap=262144;
-struct Handle { HANDLE h; ~Handle(){if(h!=INVALID_HANDLE_VALUE)CloseHandle(h);} };
 struct State { HWND status=nullptr, value=nullptr, step=nullptr, reset=nullptr; std::vector<uint8_t> bytes; int current=0, initial=0; };
 void text(HWND target,const wchar_t* s) { SetWindowTextW(target,s); }
 std::wstring choose(HWND hwnd) {
@@ -27,31 +26,6 @@ std::wstring choose(HWND hwnd) {
     path.resize(std::char_traits<wchar_t>::length(path.c_str()));
     return path;
 }
-std::vector<uint8_t> read(const std::wstring& p) {
-    if (p.size()<4 || p[1]!=L':' || p[2]!=L'\\' || p.find(L':',2)!=std::wstring::npos) return {};
-    auto drive=GetDriveTypeW(p.substr(0,3).c_str());
-    if (drive!=DRIVE_FIXED && drive!=DRIVE_REMOVABLE && drive!=DRIVE_RAMDISK) return {};
-    // Reject link/reparse and offline components before opening. The worker itself never sees the path.
-    for(size_t end=3;;) {
-        size_t next=p.find(L'\\',end);
-        auto part=p.substr(end,next==std::wstring::npos ? next : next-end);
-        if(part.empty() || part==L"." || part==L".." || part.back()==L'.' || part.back()==L' ') return {};
-        auto attr=GetFileAttributesW(p.substr(0,next).c_str());
-        if(attr==INVALID_FILE_ATTRIBUTES || (attr&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_OFFLINE))) return {};
-        if(next==std::wstring::npos) break;
-        end=next+1;
-    }
-    Handle file{CreateFileW(p.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
-                         FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_SEQUENTIAL_SCAN,nullptr)};
-    BY_HANDLE_FILE_INFORMATION info{};
-    if(file.h==INVALID_HANDLE_VALUE || GetFileType(file.h)!=FILE_TYPE_DISK || !GetFileInformationByHandle(file.h,&info) ||
-       (info.dwFileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_OFFLINE|FILE_ATTRIBUTE_DIRECTORY)) ||
-       info.nFileSizeHigh || !info.nFileSizeLow || info.nFileSizeLow>cap) return {};
-    std::vector<uint8_t> bytes(info.nFileSizeLow);
-    DWORD got=0;
-    if(!ReadFile(file.h,bytes.data(),info.nFileSizeLow,&got,nullptr) || got!=info.nFileSizeLow) return {};
-    return bytes;
-}
 HWND ui(HWND hwnd,const wchar_t* klass_name,const wchar_t* label,DWORD flags,int id,int x,int y,int w,int h) {
     auto child=CreateWindowExW(0,klass_name,label,WS_CHILD|WS_VISIBLE|flags,x,y,w,h,hwnd,
                     reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),GetModuleHandleW(nullptr),nullptr);
@@ -64,8 +38,16 @@ bool select_owned(State& s,const std::wstring& path) {
     text(s.value,L"Counter: 0");
     SetWindowTextW(GetParent(s.value),L"APKBridge owned DEX preview");
     text(s.step,L"Run next step");
-    auto bytes=read(path);
-    if (bytes.empty()) { text(s.status,L"Cannot read a local fixture up to 256 KiB."); return false; }
+    std::vector<uint8_t> bytes;
+    switch (owned_input::read(path,bytes)) {
+    case owned_input::Status::ok: break;
+    case owned_input::Status::io:
+        text(s.status,L"Cannot read the local file. Check its path and access."); return false;
+    case owned_input::Status::dex_limit:
+        text(s.status,L"Stored classes.dex exceeds 256 KiB. No total APK size limit."); return false;
+    case owned_input::Status::unsupported:
+        text(s.status,L"Expected a stored classes.dex first entry. No app launched."); return false;
+    }
     std::string title, button;
     const int start=run_owned_dex(bytes,0,1,nullptr);
     if (start<0 || run_owned_dex(bytes,start,0,nullptr)<0 ||

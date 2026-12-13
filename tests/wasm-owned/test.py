@@ -4,6 +4,7 @@ import subprocess
 import sys
 from hashlib import sha256
 from tempfile import TemporaryDirectory
+from zipfile import ZipFile, ZIP_STORED, ZIP_DEFLATED
 
 exe, regular, fresh, unsupported = (pathlib.Path(a).resolve() for a in sys.argv[1:])
 identity = sha256(exe.read_bytes()).digest()
@@ -16,6 +17,7 @@ def check(path, status, want):
 
 
 check(regular, 0, "11")
+assert fresh.stat().st_size > 262144
 check(fresh, 0, "17")
 check(unsupported, 1, "-4")
 with TemporaryDirectory() as folder:
@@ -23,5 +25,17 @@ with TemporaryDirectory() as folder:
     path.write_bytes(b"not an apk" * 6)
     check(path, 1, "-2")
     path.write_bytes(b"\0" * 262145)
+    check(path, 1, "-2")  # Large total size alone is not a read error.
+    with ZipFile(path, "w", compression=ZIP_STORED) as apk:
+        apk.writestr("classes.dex", bytes(262145))
+    check(path, 1, "-6")
+    with ZipFile(path, "w", compression=ZIP_DEFLATED) as apk:
+        apk.writestr("classes.dex", bytes(112))
+    check(path, 1, "-2")
+    with ZipFile(path, "w", compression=ZIP_STORED) as apk:
+        apk.writestr("classes.dex", bytes(128))
+    path.write_bytes(path.read_bytes()[:80])
+    check(path, 1, "-2")
+    path.write_bytes(b"")
     check(path, 2, "")
-print("PASS: fixed module ran both owned DEX fixtures, including the newly signed +7 input; unsupported, malformed and oversized inputs stopped")
+print(f"PASS: signed {fresh.stat().st_size}-byte owned APK ran; unsupported, malformed, truncated, compressed and oversized DEX inputs stopped")

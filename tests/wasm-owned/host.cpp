@@ -8,9 +8,10 @@
 #include <memory>
 #include <vector>
 #include "worker_bytes.h"
+#include "input.hpp"
 
 int run_owned_dex(const std::vector<uint8_t>& data,int seed,int kind=0,std::string* output_text=nullptr) {
-    constexpr std::size_t input_cap=262144, mem_cap=393216;
+    constexpr std::size_t input_cap=owned_input::dex_cap, mem_cap=393216;
     if (data.empty() || data.size()>input_cap) return -5;
     auto config=wasm_config_new();
     if (!config) return -5;
@@ -73,14 +74,14 @@ int run_owned_dex(const std::vector<uint8_t>& data,int seed,int kind=0,std::stri
 
 #ifndef APKBRIDGE_GUI
 int wmain(int argc,wchar_t **argv) {
-    constexpr std::size_t cap=262144;
     if (argc!=2) return 2;
-    std::ifstream input(std::filesystem::path(argv[1]),std::ios::ate|std::ios::binary);
-    const auto size=input.tellg();
-    if (size<=0 || size>std::streamoff(cap)) return 2;
-    std::vector<uint8_t> data(static_cast<std::size_t>(size));
-    input.seekg(0);
-    if (!input.read(reinterpret_cast<char*>(data.data()),size)) return 2;
+    std::vector<uint8_t> data;
+    switch (owned_input::read(argv[1],data)) {
+    case owned_input::Status::ok: break;
+    case owned_input::Status::io: return 2;
+    case owned_input::Status::dex_limit: std::cout<<"-6\n"; return 1;
+    case owned_input::Status::unsupported: std::cout<<"-2\n"; return 1;
+    }
     const auto result=run_owned_dex(data,10);
     std::cout<<result<<'\n';
     return result<0 ? 1 : 0;

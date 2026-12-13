@@ -9,8 +9,10 @@ APKBridge | Owned DEX counter launcher preview (Windows x64)
 Only APKs authored for this narrow counter contract are supported. The APK's
 DEX provides the title, button label, starting value and increment logic.
 The preview does not run Android Activities, Android UI or native APK libraries.
-This path does not use a per-file fingerprint. It retains bounded input,
-validation and a fixed no-import Wasm interpreter. Do not test third-party APKs.
+This path has no per-file fingerprint or total APK size cutoff. The included
+counter APK is larger than 256 KiB. Only the first entry is read: a stored
+classes.dex entry up to 256 KiB. No entries are decompressed. Local-file
+validation and Wasm memory and work limits still apply. Do not use third-party APKs.
 The existing APKBridge launcher is unchanged.
 
 This is an unsigned test build. Do not bypass Windows security warnings.

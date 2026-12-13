@@ -19,6 +19,14 @@ javac --release 8 -classpath "$jar" -d "$p/classes" "$p/CounterActivity.java" "$
 "$bt/d8" --release --min-api 23 --lib "$jar" --output "$p/dex" "$p/classes/org/apkbridge/fixture/"*.class
 "$bt/aapt2" link -I "$jar" --manifest fixtures/AndroidManifest.xml -o "$p/manifest.apk"
 python3 fixtures/package.py "$p"
+# Add an original, inert asset before alignment and signing. The total APK is
+# larger than 256 KiB, but its stored DEX is identical to the small fixture.
+python3 - "$p/unsigned.apk" <<'PYASSET'
+import sys
+from zipfile import ZipFile, ZIP_STORED
+with ZipFile(sys.argv[1], 'a', compression=ZIP_STORED) as apk:
+    apk.writestr('assets/owned-test-data.bin', bytes(512 * 1024))
+PYASSET
 "$bt/zipalign" -f -P 16 4 "$p/unsigned.apk" "$p/aligned.apk"
 "$bt/apksigner" sign --ks out/fixtures/test-keystore.p12 --ks-pass pass:fixture-only --key-pass pass:fixture-only \
   --v4-signing-enabled false --out out/fixtures/wasm-owned-fresh.apk "$p/aligned.apk"

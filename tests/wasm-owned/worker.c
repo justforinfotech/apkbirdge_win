@@ -1,4 +1,4 @@
-/* Local proof only: read stored owned APK DEX and execute a tiny integer method.
+/* Local proof only: operate on one bounded stored DEX entry.
  * No libc, imports, WASI, filesystem or host functions. No launcher changes. */
 typedef unsigned char u8;
 typedef unsigned int u32;
@@ -35,14 +35,10 @@ u32 input(void) {return (u32)in;}
 static u8 output[128];
 u32 text_output(void) { return (u32)output; }
 int run(u32 n,int seed,int kind) {
-    if(n<30 || n>sizeof(in) || kind<0 || kind>3) return -1;
+    if(n<112 || n>sizeof(in) || kind<0 || kind>3) return -1;
     const char* names[]={"next","start","title","button"};
     const u32 lengths[]={4,5,5,6};
     dex=in; size=n; failed=0;
-    if(rd(0,4)!=0x04034b50 || rd(6,2)!=0 || rd(8,2)!=0 || rd(26,2)!=11 || !eq(30,"classes.dex",11)) return -2;
-    u32 off=41+rd(28,2), dlen=rd(18,4);
-    if(dlen!=rd(22,4)||!ok(off,dlen) || dlen<112) return -2;
-    dex=in+off; size=dlen;
     if(!eq(0,"dex\n035\0",8)||rd(32,4)!=size||rd(36,4)!=112||rd(40,4)!=0x12345678) return -3;
     u32 ct=rd(96,4), co=rd(100,4), mt=rd(88,4), mo=rd(92,4), pt=rd(72,4), po=rd(76,4);
     if(ct>128 || mt>4096 || pt>4096 || !ok(co,32*ct) || !ok(mo,8*mt) || !ok(po,12*pt)) return -3;
