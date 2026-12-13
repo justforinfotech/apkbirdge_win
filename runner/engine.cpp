@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <fstream>
 #include <map>
 #include <stdexcept>
@@ -151,7 +152,8 @@ struct Object {
     std::string text;
     std::vector<Ref> children;
     Ref callback{0};
-    bool vertical=false;
+    bool vertical=false, styled=false;
+    BoxStyle style;
 };
 } // namespace
 
@@ -190,6 +192,36 @@ struct Engine::Impl {
             auto& o=object(a[0]); need(o.type==layout && std::get<int32_t>(a[1])==1,"only a vertical fixture layout is supported"); o.vertical=true;
         } else if ((m.owner==text_view || m.owner==button) && is(0x6e,m.owner,"setText",as_text,2)) {
             auto& o=object(a[0]); need(o.type==m.owner,"wrong text receiver"); o.text=std::get<std::string>(a[1]);
+        } else if (is(0x6e,layout,"setPadding","(IIII)V",5)) {
+            auto& o=object(a[0]);
+            need(o.type==layout,"wrong padding receiver");
+            for (size_t i=1;i<5;++i)
+                need(std::get<int32_t>(a[i])>=0 && std::get<int32_t>(a[i])<=80,"unsupported padding");
+            o.style.left=std::get<int32_t>(a[1]); o.style.top=std::get<int32_t>(a[2]);
+            o.style.right=std::get<int32_t>(a[3]); o.style.bottom=std::get<int32_t>(a[4]);
+            o.styled=true;
+        } else if (is(0x6e,m.owner,"setBackgroundColor","(I)V",2) && (m.owner==layout || m.owner==button)) {
+            auto& o=object(a[0]); need(o.type==m.owner,"wrong background receiver");
+            o.style.background=uint32_t(std::get<int32_t>(a[1]));
+            need((o.style.background>>24)==255,"only opaque colors are supported"); o.styled=true;
+        } else if ((m.owner==text_view || m.owner==button) && op==0x6e && a.size()==2 &&
+                   ((m.name=="setTextSize" && m.sig=="(F)V") || (m.sig=="(I)V" &&
+                    (m.name=="setTextColor" || m.name=="setMinimumHeight" || m.name=="setGravity")))) {
+            auto& o=object(a[0]); need(o.type==m.owner,"wrong style receiver");
+            const auto value=std::get<int32_t>(a[1]);
+            if (m.name=="setTextColor") {
+                o.style.foreground=uint32_t(value);
+                need((o.style.foreground>>24)==255,"only opaque colors are supported");
+            } else if (m.name=="setTextSize") {
+                const float pixels=std::bit_cast<float>(value);
+                need(std::isfinite(pixels) && pixels>=8 && pixels<=96,"unsupported text scale");
+                o.style.text_size=pixels;
+            } else if (m.name=="setMinimumHeight") {
+                need(value>=24 && value<=260,"unsupported minimum height"); o.style.height=value;
+            } else {
+                need(value==3 || value==17,"unsupported alignment"); o.style.gravity=value;
+            }
+            o.styled=true;
         } else if (is(0x6e,layout,"addView",as_view,2)) {
             auto& o=object(a[0]); auto& child=object(a[1]);
             need(o.type==layout && (child.type==text_view || child.type==button) && o.children.size()<2,"unsupported layout child");
@@ -239,6 +271,12 @@ struct Engine::Impl {
             case 0x0e: need(method.sig.ends_with("V"),"parse error: invalid return-void"); return {};
             case 0x0f: need(method.sig.ends_with("I"),"parse error: invalid return"); return std::get<int32_t>(r.at(hi));
             case 0x12: r.at(aa)=int32_t(nib(bb)); break;
+            case 0x13: r.at(hi)=int32_t(std::bit_cast<int16_t>(next())); break;
+            case 0x14: {
+                const auto low=next(), high=next();
+                r.at(hi)=std::bit_cast<int32_t>(uint32_t(low)|(uint32_t(high)<<16)); break;
+            }
+            case 0x15: r.at(hi)=std::bit_cast<int32_t>(uint32_t(next())<<16); break;
             case 0x1a: r.at(hi)=dex.strings.at(next()); break;
             case 0x22: {
                 const auto& type=dex.types.at(next());
@@ -280,6 +318,18 @@ struct Engine::Impl {
 
 Engine::Engine(const std::filesystem::path& apk) : impl_(std::make_unique<Impl>(load(apk))) {}
 Engine::~Engine()=default;
-View Engine::view() const { return {impl_->object(impl_->label).text,impl_->object(impl_->push).text}; }
+View Engine::view() const {
+    auto& label=impl_->object(impl_->label);
+    auto& button=impl_->object(impl_->push);
+    auto& root=impl_->object(impl_->root);
+    View view{label.text,button.text};
+    if (root.styled || label.styled || button.styled) {
+        need(root.style.background && label.style.foreground && button.style.background && button.style.foreground &&
+             label.style.height && button.style.height && label.style.text_size && button.style.text_size,
+             "incomplete fixture style");
+        view.style=ScreenStyle{root.style,label.style,button.style};
+    }
+    return view;
+}
 void Engine::click() { impl_->clicked(); }
 }

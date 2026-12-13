@@ -17,18 +17,24 @@ if [[ ! -e "$KEY" ]]; then
         -storepass fixture-only -keypass fixture-only -alias fixture \
         -dname 'CN=APKBridge P0 Fixture' -keyalg RSA -keysize 2048 -validity 3650)
 fi
-for name in a b unsupported; do
+for name in a b unsupported styled-a styled-b; do
     temp="out/fixtures/$name-build"
     rm -rf -- "$temp"
     mkdir -p "$temp/classes" "$temp/dex"
     case "$name" in
-        a) expr='n + 1';;
+        a|styled-a|styled-b) expr='n + 1';;
         b) expr='n + 2';;
         unsupported) expr='Math.abs(n + 1)';;
     esac
     printf '%s\n' 'package org.apkbridge.fixture;' "final class Step { static int next(int n) { return $expr; } }" > "$temp/Step.java"
+    activity=fixtures/src/org/apkbridge/fixture/CounterActivity.java
+    if [[ "$name" == styled-* ]]; then
+        # Each APK carries the calls and values as executable DEX, not in the allowlist.
+        sed -e "/setContentView(layout)/e cat fixtures/styles/$name.java.inc" "$activity" > "$temp/CounterActivity.java"
+        activity="$temp/CounterActivity.java"
+    fi
     javac --release 8 -classpath "$PLATFORM/android.jar" -d "$temp/classes" \
-        fixtures/src/org/apkbridge/fixture/CounterActivity.java "$temp/Step.java"
+        "$activity" "$temp/Step.java"
     "$TOOLS/d8" --release --min-api 23 --lib "$PLATFORM/android.jar" --output "$temp/dex" \
         "$temp/classes/org/apkbridge/fixture/CounterActivity.class" "$temp/classes/org/apkbridge/fixture/Step.class"
     "$TOOLS/aapt2" link -I "$PLATFORM/android.jar" --manifest fixtures/AndroidManifest.xml -o "$temp/manifest.apk"

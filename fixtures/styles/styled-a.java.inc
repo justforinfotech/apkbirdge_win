@@ -1,0 +1,10 @@
+        layout.setBackgroundColor(0xff14213d);
+        layout.setPadding(24, 24, 24, 24);
+        label.setTextColor(0xffffe9ae);
+        label.setTextSize(52.0f);
+        label.setGravity(17);
+        label.setMinimumHeight(128);
+        button.setBackgroundColor(0xffffc857);
+        button.setTextColor(0xff14213d);
+        button.setTextSize(22.0f);
+        button.setMinimumHeight(56);
