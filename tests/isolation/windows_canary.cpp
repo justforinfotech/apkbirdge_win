@@ -55,25 +55,41 @@ DWORD worker(const wchar_t* path,const wchar_t* port_text,Probe probe) {
         return token && error==ERROR_ACCESS_DENIED ? denied : probe_error;
     }
     if (probe==Probe::loopback) {
-    WSADATA wsa{};
-    bool connected=false;
-    int net_error=WSAStartup(MAKEWORD(2,2),&wsa);
-    if (net_error==0) {
-        auto socket_id=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);
-        if (socket_id!=INVALID_SOCKET) {
-            sockaddr_in addr{};
-            addr.sin_family=AF_INET; addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
-            addr.sin_port=htons(static_cast<u_short>(std::wcstoul(port_text,nullptr,10)));
-            // A simple synchronous connect exercises the same local listener and is
-            // bounded by the parent's seven-second wait. No proxy or external host.
-            if (connect(socket_id,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))==0) connected=true;
-            else net_error=WSAGetLastError();
-            closesocket(socket_id);
-        } else net_error=WSAGetLastError();
-        WSACleanup();
-    }
+        WSADATA wsa{};
+        bool connected=false;
+        int net_error=WSAStartup(MAKEWORD(2,2),&wsa);
+        if (net_error==0) {
+            const auto sock=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);
+            if (sock==INVALID_SOCKET) net_error=WSAGetLastError();
+            else {
+                sockaddr_in addr{};
+                addr.sin_family=AF_INET;
+                addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+                addr.sin_port=htons(static_cast<u_short>(std::wcstoul(port_text,nullptr,10)));
+                u_long mode=1;
+                if (ioctlsocket(sock,FIONBIO,&mode)!=0) net_error=WSAGetLastError();
+                else if (connect(sock,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))==0) connected=true;
+                else {
+                    net_error=WSAGetLastError();
+                    if (net_error==WSAEWOULDBLOCK) {
+                        fd_set ready{}, failed{};
+                        FD_SET(sock,&ready); FD_SET(sock,&failed);
+                        timeval timeout{2,0};
+                        const int wait=select(0,nullptr,&ready,&failed,&timeout);
+                        if (wait>0) {
+                            int len=sizeof(net_error);
+                            if (getsockopt(sock,SOL_SOCKET,SO_ERROR,reinterpret_cast<char*>(&net_error),&len)!=0)
+                                net_error=WSAGetLastError();
+                            connected=net_error==0 && FD_ISSET(sock,&ready) && !FD_ISSET(sock,&failed);
+                        } else net_error=wait==0 ? WSAETIMEDOUT : WSAGetLastError();
+                    }
+                }
+                closesocket(sock);
+            }
+            WSACleanup();
+        }
         if (connected) return token ? granted : ordinary_pass;
-        return token && net_error==WSAEACCES ? denied : probe_error;
+        return (token && net_error==WSAEACCES ? denied : probe_error) | ((DWORD(net_error)&0xffff)<<16);
     }
     auto exe=self();
     std::wstring cmd=L"\""+exe+L"\" --inert";
@@ -85,7 +101,8 @@ DWORD worker(const wchar_t* path,const wchar_t* port_text,Probe probe) {
         return token ? granted : ordinary_pass;
     }
     auto error=GetLastError();
-    return token && (error==ERROR_ACCESS_DENIED || error==ERROR_CHILD_PROCESS_BLOCKED) ? denied : probe_error;
+    return (token && (error==ERROR_ACCESS_DENIED || error==ERROR_CHILD_PROCESS_BLOCKED) ? denied : probe_error) |
+        ((error&0xffff)<<16);
 }
 DWORD trial(const std::wstring& path,u_short port,PSID sandbox,Probe probe) {
     auto exe=self();
@@ -191,7 +208,8 @@ int wmain(int argc,wchar_t** argv) {
     for (auto probe:probes) {
         const auto result=trial(argv[1],ntohs(address.sin_port),nullptr,probe);
         if (result!=ordinary_pass) {
-            std::printf("INCONCLUSIVE: ordinary %s outcome=%lu\n",probe_name(probe),static_cast<unsigned long>(result));
+            std::printf("INCONCLUSIVE: ordinary %s outcome=%lu error=%lu\n",probe_name(probe),
+                        static_cast<unsigned long>(result&0xffff),static_cast<unsigned long>(result>>16));
             closesocket(s); WSACleanup(); return 1;
         }
     }
@@ -206,9 +224,10 @@ int wmain(int argc,wchar_t** argv) {
     for (auto probe:probes) {
         const auto result=trial(argv[1],ntohs(address.sin_port),sid,probe);
         const auto expected=probe==Probe::token ? token_confirmed : denied;
-        std::printf("%s: restricted %s outcome=%lu\n",result==expected?"PASS":"FAIL OR INCONCLUSIVE",
-                    probe_name(probe),static_cast<unsigned long>(result));
-        if (result!=expected) passed=false;
+        const auto outcome=result&0xffff;
+        std::printf("%s: restricted %s outcome=%lu error=%lu\n",outcome==expected?"PASS":"FAIL OR INCONCLUSIVE",
+                    probe_name(probe),static_cast<unsigned long>(outcome),static_cast<unsigned long>(result>>16));
+        if (outcome!=expected) passed=false;
         if (probe==Probe::token && !passed) break;
     }
     const auto cleanup=DeleteAppContainerProfile(profile.c_str());
