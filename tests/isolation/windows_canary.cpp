@@ -41,25 +41,19 @@ DWORD worker(const wchar_t* path,const wchar_t* port_text) {
     Handle canary{CreateFileW(path,GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr)};
     if (canary.id!=INVALID_HANDLE_VALUE) bits|=2;
     WSADATA wsa{};
-    if (WSAStartup(MAKEWORD(2,2),&wsa)==0) {
+    int net_error=WSAStartup(MAKEWORD(2,2),&wsa);
+    if (net_error==0) {
         auto socket_id=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);
         if (socket_id!=INVALID_SOCKET) {
             sockaddr_in addr{};
             addr.sin_family=AF_INET; addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
             addr.sin_port=htons(static_cast<u_short>(std::wcstoul(port_text,nullptr,10)));
-            u_long nonblocking=1;
-            if (ioctlsocket(socket_id,FIONBIO,&nonblocking)!=0) { closesocket(socket_id); WSACleanup(); return 99; }
-            const int rc=connect(socket_id,reinterpret_cast<sockaddr*>(&addr),sizeof(addr));
-            if (rc==0) bits|=4;
-            else if (WSAGetLastError()==WSAEWOULDBLOCK) {
-                fd_set set{}; FD_SET(socket_id,&set); timeval wait{1,0};
-                if (select(0,nullptr,&set,nullptr,&wait)>0) {
-                    int err=0,len=sizeof(err);
-                    if (getsockopt(socket_id,SOL_SOCKET,SO_ERROR,reinterpret_cast<char*>(&err),&len)==0 && err==0) bits|=4;
-                }
-            }
+            // A simple synchronous connect exercises the same local listener and is
+            // bounded by the parent's seven-second wait. No proxy or external host.
+            if (connect(socket_id,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))==0) bits|=4;
+            else net_error=WSAGetLastError();
             closesocket(socket_id);
-        }
+        } else net_error=WSAGetLastError();
         WSACleanup();
     }
     auto exe=self();
@@ -71,7 +65,7 @@ DWORD worker(const wchar_t* path,const wchar_t* port_text) {
         bits|=8;
         if (WaitForSingleObject(process.id,1000)!=WAIT_OBJECT_0) TerminateProcess(process.id,99);
     }
-    return bits;
+    return bits | (token==0 && net_error>0 && net_error<=65535 ? DWORD(net_error)<<16 : 0);
 }
 DWORD trial(const std::wstring& path,u_short port,PSID sandbox) {
     auto exe=self();
@@ -96,11 +90,16 @@ DWORD trial(const std::wstring& path,u_short port,PSID sandbox) {
     PROCESS_INFORMATION pi{};
     wchar_t system[MAX_PATH]{};
     const auto syspath=GetSystemDirectoryW(system,MAX_PATH);
-    wchar_t empty_env[2]{};
+    wchar_t win[MAX_PATH]{};
+    const auto winlen=GetWindowsDirectoryW(win,MAX_PATH);
+    std::wstring minimal_env=L"SystemRoot=";
+    if (!winlen || winlen>=MAX_PATH) return 108;
+    minimal_env+=win;
+    minimal_env.push_back(L'\0');
     const DWORD options=CREATE_NO_WINDOW|CREATE_SUSPENDED|CREATE_UNICODE_ENVIRONMENT|
         (sandbox ? EXTENDED_STARTUPINFO_PRESENT : 0);
     const BOOL started=syspath>0 && syspath<MAX_PATH && CreateProcessW(exe.c_str(),command.data(),nullptr,nullptr,FALSE,
-        options,empty_env,system,&start.StartupInfo,&pi);
+        options,minimal_env.data(),system,&start.StartupInfo,&pi);
     if (sandbox) DeleteProcThreadAttributeList(start.lpAttributeList);
     if (!started) return 104;
     Handle process{pi.hProcess}, thread{pi.hThread};
@@ -140,7 +139,7 @@ int wmain(int argc,wchar_t** argv) {
     }
     const auto parent=trial(argv[1],ntohs(address.sin_port),nullptr);
     if (parent!=ordinary) {
-        std::printf("INCONCLUSIVE: positive controls mask=%lu\n",static_cast<unsigned long>(parent));
+        std::printf("INCONCLUSIVE: positive controls mask=%lu Winsock=%lu\n",static_cast<unsigned long>(parent&0xffff),static_cast<unsigned long>(parent>>16));
         closesocket(s); WSACleanup(); return 1;
     }
     std::puts("PASS: ordinary file, loopback and inert-child controls");
