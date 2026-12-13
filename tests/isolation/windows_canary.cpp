@@ -1,0 +1,163 @@
+// Defensive, standalone containment smoke check. No APKs or external services.
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <winsock2.h>
+#include <windows.h>
+#include <userenv.h>
+#include <ws2tcpip.h>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+namespace {
+struct Handle {
+    HANDLE id=nullptr;
+    ~Handle() { if (id && id!=INVALID_HANDLE_VALUE) CloseHandle(id); }
+};
+constexpr DWORD ordinary=14, isolated=17;
+std::wstring self() {
+    std::wstring file(32768,L'\0');
+    const auto n=GetModuleFileNameW(nullptr,file.data(),DWORD(file.size()));
+    if (!n || n>=file.size()) return {};
+    file.resize(n); return file;
+}
+int token_state() {
+    Handle token;
+    DWORD length=0, app=0;
+    if (!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token.id) ||
+        !GetTokenInformation(token.id,TokenIsAppContainer,&app,sizeof(app),&length)) return -1;
+    if (!app) return 0;
+    length=0;
+    GetTokenInformation(token.id,TokenCapabilities,nullptr,0,&length);
+    if (length<sizeof(DWORD) || length>8192) return -1;
+    std::vector<BYTE> data(length);
+    if (!GetTokenInformation(token.id,TokenCapabilities,data.data(),length,&length)) return -1;
+    return reinterpret_cast<const TOKEN_GROUPS*>(data.data())->GroupCount==0 ? 1 : -1;
+}
+DWORD worker(const wchar_t* path,const wchar_t* port_text) {
+    int token=token_state();
+    if (token<0) return 99;
+    DWORD bits=token ? 17 : 0;
+    Handle canary{CreateFileW(path,GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr)};
+    if (canary.id!=INVALID_HANDLE_VALUE) bits|=2;
+    WSADATA wsa{};
+    if (WSAStartup(MAKEWORD(2,2),&wsa)==0) {
+        auto socket_id=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);
+        if (socket_id!=INVALID_SOCKET) {
+            sockaddr_in addr{};
+            addr.sin_family=AF_INET; addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+            addr.sin_port=htons(static_cast<u_short>(std::wcstoul(port_text,nullptr,10)));
+            u_long nonblocking=1;
+            if (ioctlsocket(socket_id,FIONBIO,&nonblocking)!=0) { closesocket(socket_id); WSACleanup(); return 99; }
+            const int rc=connect(socket_id,reinterpret_cast<sockaddr*>(&addr),sizeof(addr));
+            if (rc==0) bits|=4;
+            else if (WSAGetLastError()==WSAEWOULDBLOCK) {
+                fd_set set{}; FD_SET(socket_id,&set); timeval wait{1,0};
+                if (select(0,nullptr,&set,nullptr,&wait)>0) {
+                    int err=0,len=sizeof(err);
+                    if (getsockopt(socket_id,SOL_SOCKET,SO_ERROR,reinterpret_cast<char*>(&err),&len)==0 && err==0) bits|=4;
+                }
+            }
+            closesocket(socket_id);
+        }
+        WSACleanup();
+    }
+    auto exe=self();
+    std::wstring cmd=L"\""+exe+L"\" --inert";
+    STARTUPINFOW si{}; si.cb=sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (CreateProcessW(exe.c_str(),cmd.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,nullptr,&si,&pi)) {
+        Handle process{pi.hProcess}, thread{pi.hThread};
+        bits|=8;
+        if (WaitForSingleObject(process.id,1000)!=WAIT_OBJECT_0) TerminateProcess(process.id,99);
+    }
+    return bits;
+}
+DWORD trial(const std::wstring& path,u_short port,PSID sandbox) {
+    auto exe=self();
+    auto command=L"\""+exe+L"\" --worker \""+path+L"\" "+std::to_wstring(port);
+    STARTUPINFOEXW start{};
+    start.StartupInfo.cb=sandbox ? sizeof(start) : sizeof(STARTUPINFOW);
+    SECURITY_CAPABILITIES capabilities{};
+    capabilities.AppContainerSid=sandbox;
+    SIZE_T bytes=0;
+    std::vector<BYTE> buffer;
+    if (sandbox) {
+        InitializeProcThreadAttributeList(nullptr,1,0,&bytes);
+        if (!bytes || bytes>8192) return 101;
+        buffer.resize(bytes);
+        start.lpAttributeList=reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(buffer.data());
+        if (!InitializeProcThreadAttributeList(start.lpAttributeList,1,0,&bytes)) return 102;
+        if (!UpdateProcThreadAttribute(start.lpAttributeList,0,PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+                &capabilities,sizeof(capabilities),nullptr,nullptr)) {
+            DeleteProcThreadAttributeList(start.lpAttributeList); return 103;
+        }
+    }
+    PROCESS_INFORMATION pi{};
+    wchar_t system[MAX_PATH]{};
+    const auto syspath=GetSystemDirectoryW(system,MAX_PATH);
+    wchar_t empty_env[2]{};
+    const DWORD options=CREATE_NO_WINDOW|CREATE_SUSPENDED|CREATE_UNICODE_ENVIRONMENT|
+        (sandbox ? EXTENDED_STARTUPINFO_PRESENT : 0);
+    const BOOL started=syspath>0 && syspath<MAX_PATH && CreateProcessW(exe.c_str(),command.data(),nullptr,nullptr,FALSE,
+        options,empty_env,system,&start.StartupInfo,&pi);
+    if (sandbox) DeleteProcThreadAttributeList(start.lpAttributeList);
+    if (!started) return 104;
+    Handle process{pi.hProcess}, thread{pi.hThread};
+    Handle job;
+    if (sandbox) {
+        job.id=CreateJobObjectW(nullptr,nullptr);
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit{};
+        limit.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_ACTIVE_PROCESS|JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE|
+            JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+        limit.BasicLimitInformation.ActiveProcessLimit=1;
+        limit.ProcessMemoryLimit=128u*1024*1024;
+        if (!job.id || !SetInformationJobObject(job.id,JobObjectExtendedLimitInformation,&limit,sizeof(limit)) ||
+            !AssignProcessToJobObject(job.id,process.id)) { TerminateProcess(process.id,99); return 105; }
+    }
+    if (ResumeThread(thread.id)==DWORD(-1) || WaitForSingleObject(process.id,7000)!=WAIT_OBJECT_0) {
+        TerminateProcess(process.id,99); return 106;
+    }
+    DWORD code=0;
+    return GetExitCodeProcess(process.id,&code) ? code : 107;
+}
+}
+
+int wmain(int argc,wchar_t** argv) {
+    if (argc==2 && std::wstring(argv[1])==L"--inert") return 0;
+    if (argc==4 && std::wstring(argv[1])==L"--worker") return int(worker(argv[2],argv[3]));
+    if (argc!=2) return 1;
+    WSADATA wsa{};
+    if (WSAStartup(MAKEWORD(2,2),&wsa)!=0) { std::puts("INCONCLUSIVE: socket setup"); return 1; }
+    const auto s=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);
+    if (s==INVALID_SOCKET) { std::puts("INCONCLUSIVE: listener socket"); return 1; }
+    sockaddr_in address{};
+    address.sin_family=AF_INET; address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    int length=sizeof(address);
+    if (bind(s,reinterpret_cast<sockaddr*>(&address),sizeof(address))!=0 || listen(s,4)!=0 ||
+        getsockname(s,reinterpret_cast<sockaddr*>(&address),&length)!=0) {
+        std::puts("INCONCLUSIVE: listener setup"); closesocket(s); WSACleanup(); return 1;
+    }
+    const auto parent=trial(argv[1],ntohs(address.sin_port),nullptr);
+    if (parent!=ordinary) {
+        std::printf("INCONCLUSIVE: positive controls mask=%lu\n",static_cast<unsigned long>(parent));
+        closesocket(s); WSACleanup(); return 1;
+    }
+    std::puts("PASS: ordinary file, loopback and inert-child controls");
+    const auto profile=L"APKBridge.Canary."+std::to_wstring(GetCurrentProcessId())+L"."+std::to_wstring(GetTickCount64());
+    PSID sid=nullptr;
+    if (FAILED(CreateAppContainerProfile(profile.c_str(),L"APKBridge canary",L"Defensive CI canary",nullptr,0,&sid))) {
+        std::puts("INCONCLUSIVE: cannot create ephemeral AppContainer profile");
+        closesocket(s); WSACleanup(); return 1;
+    }
+    const auto result=trial(argv[1],ntohs(address.sin_port),sid);
+    const auto cleanup=DeleteAppContainerProfile(profile.c_str());
+    FreeSid(sid); closesocket(s); WSACleanup();
+    if (result!=isolated || FAILED(cleanup)) {
+        std::printf("FAIL OR INCONCLUSIVE: restricted mask=%lu profile-cleanup=%s\n",static_cast<unsigned long>(result),
+                    SUCCEEDED(cleanup)?"ok":"failed"); return 1;
+    }
+    std::puts("PASS: restricted process reported a zero-capability AppContainer token");
+    std::puts("PASS: restricted canary denied file, loopback, and inert-child access");
+    return 0;
+}

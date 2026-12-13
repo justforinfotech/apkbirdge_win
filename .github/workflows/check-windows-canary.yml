@@ -1,0 +1,42 @@
+name: Windows isolation canary
+on:
+  push:
+    branches: [research/windows-contained-canary]
+permissions:
+  contents: read
+jobs:
+  canary:
+    runs-on: windows-2022
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Build and run synthetic canaries
+        shell: pwsh
+        run: |
+          $temp = Join-Path $env:RUNNER_TEMP ('apkbridge-canary-' + [guid]::NewGuid())
+          $worker = Join-Path $temp 'worker'
+          New-Item -ItemType Directory -Path $worker | Out-Null
+          try {
+            $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+            $vs = & $vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            if (-not $vs) { throw 'MSVC toolchain unavailable' }
+            $environment = Join-Path $vs 'Common7\Tools\VsDevCmd.bat'
+            $source = Resolve-Path 'tests/isolation/windows_canary.cpp'
+            $exe = Join-Path $worker 'canary.exe'
+            $build = 'call "' + $environment + '" -arch=amd64 >nul && cl /nologo /W4 /std:c++20 /O2 /MT /EHsc /Fe:"' + $exe + '" "' + $source + '" userenv.lib advapi32.lib ws2_32.lib'
+            Push-Location $worker
+            try { cmd.exe /d /c $build 2>&1 | Out-Null; if ($LASTEXITCODE -ne 0) { throw 'Canary compilation failed' } }
+            finally { Pop-Location }
+            $sentinel = Join-Path $temp 'synthetic.txt'
+            Set-Content -LiteralPath $sentinel -Value 'synthetic-canary' -Encoding ascii
+            # Give the AppContainer permission to read/execute only the owned canary binary.
+            # The sentinel does not inherit this grant and remains outside the worker folder.
+            icacls $worker /grant '*S-1-15-2-1:(OI)(CI)(RX)' 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Canary-only ACL setup failed' }
+            & $exe $sentinel
+            if ($LASTEXITCODE -ne 0) { throw 'Canary check failed or was inconclusive' }
+          } finally {
+            Remove-Item -LiteralPath $temp -Recurse -Force
+          }
