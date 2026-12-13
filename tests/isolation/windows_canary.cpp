@@ -100,8 +100,12 @@ DWORD trial(const std::wstring& path,u_short port,PSID sandbox) {
         (sandbox ? EXTENDED_STARTUPINFO_PRESENT : 0);
     const BOOL started=syspath>0 && syspath<MAX_PATH && CreateProcessW(exe.c_str(),command.data(),nullptr,nullptr,FALSE,
         options,minimal_env.data(),system,&start.StartupInfo,&pi);
+    const DWORD start_error=started ? ERROR_SUCCESS : GetLastError();
     if (sandbox) DeleteProcThreadAttributeList(start.lpAttributeList);
-    if (!started) return 104;
+    if (!started) {
+        if (sandbox) std::printf("INCONCLUSIVE: restricted CreateProcessW error=%lu\n",static_cast<unsigned long>(start_error));
+        return 104;
+    }
     Handle process{pi.hProcess}, thread{pi.hThread};
     Handle job;
     if (sandbox) {
