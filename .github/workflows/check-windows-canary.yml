@@ -32,10 +32,8 @@ jobs:
             $line = 'call "' + $bat + '" -arch=amd64 >nul && cl /nologo /std:c++20 /O2 /MT /EHsc /Fe:"' + $exe + '" "' + $source + '" userenv.lib advapi32.lib ws2_32.lib'
             Push-Location $worker
             try { cmd /d /c $line; if ($LASTEXITCODE) { throw 'Native compile failed' } } finally { Pop-Location }
-            $sentinel = Join-Path $base 'owned-sentinel.txt'
-            [IO.File]::WriteAllText($sentinel, 'OWND', [Text.Encoding]::ASCII)
             icacls $worker /grant '*S-1-15-2-1:(OI)(CI)(RX)' | Out-Null
             if ($LASTEXITCODE) { throw 'Owned worker directory ACL failed' }
-            & $exe $sentinel
+            & $exe '--owned-network-diagnostic'
             if ($LASTEXITCODE) { throw 'Defensive boundary check failed or inconclusive' }
           } finally { Remove-Item -LiteralPath $base -Recurse -Force }
