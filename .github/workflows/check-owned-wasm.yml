@@ -112,3 +112,37 @@ jobs:
           } finally {
             if (-not $guiTest.HasExited) { Stop-Process -Id $guiTest.Id }
           }
+
+      - name: Stage and re-run the exact deliverable
+        if: github.ref == 'refs/heads/research/wasm-owned-launcher'
+        shell: pwsh
+        run: |
+          $bin = Join-Path $env:RUNNER_TEMP 'owned-wasm-proof'
+          $api = Join-Path $bin 'wasmtime-v48.0.11-x86_64-windows-c-api'
+          $bundle = Join-Path $env:RUNNER_TEMP 'APKBridge-Owned-Counter-Preview'
+          New-Item -Path "$bundle/fixtures" -ItemType Directory -Force | Out-Null
+          Copy-Item "$bin/Owned-DEX-Preview.exe" "$bundle/Owned-DEX-Preview.exe"
+          Copy-Item "$bin/wasmtime.dll" "$bundle/wasmtime.dll"
+          Copy-Item "$api/LICENSE" "$bundle/Wasmtime-LICENSE.txt"
+          Copy-Item 'tests/wasm-owned/START-HERE.txt' "$bundle/START-HERE.txt"
+          Copy-Item 'out/wasm-fixtures/wasm-owned-fresh.apk' "$bundle/fixtures/Owned-Counter-7.apk"
+          Copy-Item 'out/wasm-fixtures/unsupported.apk' "$bundle/fixtures/Owned-Unsupported.apk"
+          $paths = @('Owned-DEX-Preview.exe','wasmtime.dll','Wasmtime-LICENSE.txt','START-HERE.txt','fixtures/Owned-Counter-7.apk','fixtures/Owned-Unsupported.apk')
+          $checks = foreach ($name in $paths) { (Get-FileHash "$bundle/$name" -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + $name }
+          Set-Content "$bundle/SHA256SUMS.txt" -Value $checks -Encoding ascii
+          $checks | Write-Output
+          Push-Location $env:RUNNER_TEMP
+          try {
+            $fresh = Join-Path $bundle 'fixtures\Owned-Counter-7.apk'
+            $unsupported = Join-Path $bundle 'fixtures\Owned-Unsupported.apk'
+            $p = Start-Process "$bundle/Owned-DEX-Preview.exe" -ArgumentList @('--owned-ci', ('"' + $fresh + '"'), ('"' + $unsupported + '"')) -PassThru
+            if (-not $p.WaitForExit(15000) -or $p.ExitCode -ne 0) { throw 'Packaged GUI did not pass its native owned-control assertion' }
+            Write-Output 'PASS: staged package ran with its own runtime DLL and both bundled APKs'
+          } finally { Pop-Location }
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: github.ref == 'refs/heads/research/wasm-owned-launcher'
+        with:
+          name: APKBridge-Owned-Counter-Preview-Windows-x64
+          path: ${{ runner.temp }}/APKBridge-Owned-Counter-Preview
+          if-no-files-found: error
+          retention-days: 30
