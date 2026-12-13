@@ -1,0 +1,5 @@
+# Match rounds experiment
+
+The shared DEX interpreter now supports signed conditional `if-ge`, `if-le` and `if-gez` and caps executed instructions per call. The resource reader supports a bounded round count, and the reusable scoreboard view displays a round log, finished-state lockout and reset. Fixture `ScoreMath` compiled into both APKs handles negative-score clamping, score changes including post-match rejection, and winner/draw classification. Win32 manages round iteration, visibility, history and reset; these are not Android activity execution. Resource data sets the number of rounds, visual palette, labels, team controls and score deltas. Match history is in memory, not persisted.
+
+Both original signed APKs have identical DEX but A has three rounds and B two with different controls. Linux regression suites passed, including resource swap, clamping at zero, independent scores, win/draw, no scoring after final round and reset. The cross-built Windows GUI was tested through real mouse clicks under Wine, not on native Windows. Android source was built but not run. No claim of Android UI parity, Android-wide compatibility or measured performance.

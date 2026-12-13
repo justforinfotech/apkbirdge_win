@@ -9,7 +9,7 @@
 
 namespace {
 constexpr wchar_t class_name[]=L"APKBridgeBoard";
-constexpr int first_id=1200;
+constexpr int first_id=1200, finish_id=1300, restart_id=1301;
 std::wstring wide(const std::string& s) { return {s.begin(),s.end()}; }
 COLORREF rgb(uint32_t n) { return RGB((n>>16)&255,(n>>8)&255,n&255); }
 struct Fonts {
@@ -27,8 +27,16 @@ struct State {
     int dpi, status=0;
     Fonts fonts;
     std::vector<Control> controls;
+    HWND finish=nullptr, restart=nullptr;
     int px(int value) const { return MulDiv(value,dpi,96); }
 };
+void refresh(State& s,HWND hwnd) {
+    const auto& b=*s.engine.board();
+    const bool open=b.history.size()<size_t(b.rounds);
+    if (s.finish) EnableWindow(s.finish,open);
+    for (const auto& control:s.controls) EnableWindow(control.hwnd,open);
+    InvalidateRect(hwnd,nullptr,FALSE);
+}
 void fill(HDC dc,const RECT& rect,COLORREF c) {
     HBRUSH brush=CreateSolidBrush(c);
     if (brush) { FillRect(dc,&rect,brush); DeleteObject(brush); }
@@ -82,9 +90,27 @@ LRESULT CALLBACK board_handler(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
                     s->controls.push_back({btn,i,j});
                 }
             }
+            if (board.rounds) {
+                const auto button=[&](const wchar_t* label,int id,int left) {
+                    auto control=CreateWindowExW(0,L"BUTTON",label,WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_PUSHBUTTON,
+                        s->px(board.padding+left),s->px(board.padding+249),s->px(124),s->px(35),hwnd,
+                        reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),GetModuleHandleW(nullptr),nullptr);
+                    if (!control) throw std::runtime_error("could not create match control");
+                    SendMessageW(control,WM_SETFONT,reinterpret_cast<WPARAM>(s->fonts.team),TRUE);
+                    return control;
+                };
+                s->finish=button(L"Finish round",finish_id,0);
+                s->restart=button(L"New match",restart_id,136);
+            }
             return 0;
         }
         if (msg==WM_COMMAND && HIWORD(w)==BN_CLICKED) {
+            if (LOWORD(w)==finish_id && reinterpret_cast<HWND>(l)==s->finish && s->finish) {
+                s->engine.finish_round(); refresh(*s,hwnd); return 0;
+            }
+            if (LOWORD(w)==restart_id && reinterpret_cast<HWND>(l)==s->restart && s->restart) {
+                s->engine.restart_match(); refresh(*s,hwnd); return 0;
+            }
             const int index=LOWORD(w)-first_id;
             if (index>=0 && size_t(index)<s->controls.size() && s->controls[size_t(index)].hwnd==reinterpret_cast<HWND>(l)) {
                 const auto& c=s->controls[size_t(index)];
@@ -114,6 +140,24 @@ LRESULT CALLBACK board_handler(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
                 text(dc,{rect.left,rect.top+s->px(48),rect.right,rect.top+s->px(119)},s->fonts.score.at(i),
                      rgb(p.foreground),std::to_string(p.score));
             }
+            if (board.rounds) {
+                const auto ink=light>138 ? RGB(24,38,43) : RGB(232,242,252);
+                const bool complete=board.history.size()==size_t(board.rounds);
+                const auto status=complete ? std::string("Match complete") :
+                    "Round " + std::to_string(board.history.size()+1) + " / " + std::to_string(board.rounds);
+                const auto row=[&](int y,const std::string& line) {
+                    const auto off=s->px(board.padding+y);
+                    text(dc,{inset,off,client.right-inset,off+s->px(24)},s->fonts.team,ink,line);
+                };
+                row(290,status);
+                if (board.history.empty()) row(318,"No completed rounds");
+                for (size_t i=0;i<board.history.size();++i) {
+                    const auto& result=board.history[i];
+                    const auto winner=result.winner ? board.panels.at(size_t(result.winner-1)).label : std::string("Draw");
+                    row(318+int(i)*26,"Round "+std::to_string(i+1)+": "+std::to_string(result.first)+" - "+
+                        std::to_string(result.second)+"  |  "+winner);
+                }
+            }
             EndPaint(hwnd,&draw);
             return 0;
         }
@@ -133,7 +177,7 @@ int scoreboard_window(p0::Engine& engine) {
     const auto h=GetDC(nullptr);
     int dpi=h ? GetDeviceCaps(h,LOGPIXELSY) : 96;
     if (h) ReleaseDC(nullptr,h);
-    State state{engine,dpi,0,{}, {}};
+    State state{engine,dpi,0,{}, {},nullptr,nullptr};
     auto instance=GetModuleHandleW(nullptr);
     WNDCLASSW wc{};
     wc.lpfnWndProc=board_handler; wc.hInstance=instance; wc.lpszClassName=class_name;
@@ -142,7 +186,7 @@ int scoreboard_window(p0::Engine& engine) {
     constexpr DWORD frame=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_CLIPCHILDREN;
     const auto& b=*engine.board();
     RECT size{0,0,state.px(225*int(b.panels.size())+2*b.padding+(int(b.panels.size())-1)*b.spacing),
-                  state.px(240+2*b.padding)};
+                  state.px((b.rounds ? 322+26*b.rounds : 240)+2*b.padding)};
     AdjustWindowRectEx(&size,frame,FALSE,0);
     HWND hwnd=CreateWindowExW(0,class_name,wide(b.title).c_str(),frame,CW_USEDEFAULT,CW_USEDEFAULT,
         size.right-size.left,size.bottom-size.top,nullptr,nullptr,instance,&state);

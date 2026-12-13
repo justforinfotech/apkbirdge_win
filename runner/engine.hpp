@@ -29,11 +29,14 @@ struct Panel {
     int32_t score;
     std::vector<Action> actions;
 };
+struct Result { int32_t first, second, winner; };
 struct Board {
     std::string title;
     uint32_t background;
     int padding, spacing;
     std::vector<Panel> panels;
+    int rounds=0;
+    std::vector<Result> history{};
 };
 
 class Engine {
@@ -46,6 +49,8 @@ public:
     void click();
     const std::optional<Board>& board() const;
     void click(size_t panel, size_t action);
+    void finish_round();
+    void restart_match();
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

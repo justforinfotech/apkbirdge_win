@@ -17,7 +17,7 @@ if [[ ! -e "$KEY" ]]; then
         -storepass fixture-only -keypass fixture-only -alias fixture \
         -dname 'CN=APKBridge P0 Fixture' -keyalg RSA -keysize 2048 -validity 3650)
 fi
-for name in a b unsupported styled-a styled-b score-a score-b; do
+for name in a b unsupported styled-a styled-b score-a score-b score-match-a score-match-b; do
     temp="out/fixtures/$name-build"
     rm -rf -- "$temp"
     mkdir -p "$temp/classes" "$temp/dex"

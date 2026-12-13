@@ -1,0 +1,8 @@
+board|Three-round match|#19283C|24|18
+match|3
+panel|Falcons|#304E75|#EEF8FF|38|0
+control|+2|2
+control|-1|-1
+panel|Comets|#75551F|#FFF0CB|38|0
+control|+2|2
+control|-1|-1

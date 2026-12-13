@@ -9,14 +9,35 @@
 #include <windows.h>
 int wmain(int argc,wchar_t** argv) {
     using View=std::wstring_view;
-    constexpr View board=L"--board", style=L"--style", headless=L"--headless", ready=L"--ready-event", trace=L"--trace-clicks", gui=L"--gui-child";
+    constexpr View match=L"--match", board=L"--board", style=L"--style", headless=L"--headless", ready=L"--ready-event", trace=L"--trace-clicks", gui=L"--gui-child";
     const bool child=argc==3 && View(argv[2])==gui;
 #else
 int main(int argc,char** argv) {
     using View=std::string_view;
-    constexpr View board="--board", style="--style", headless="--headless";
+    constexpr View match="--match", board="--board", style="--style", headless="--headless";
 #endif
     try {
+        if (argc==3 && View(argv[1])==match) {
+            p0::Engine engine(argv[2]);
+            const auto& data=engine.board();
+            if (!data || !data->rounds) throw std::runtime_error("expected match resource");
+            const auto show=[&] {
+                std::cout<<data->history.size()<<'/'<<data->rounds<<' '<<data->panels[0].score<<' '<<data->panels[1].score;
+                for (const auto& r:data->history) std::cout<<" | "<<r.first<<':'<<r.second<<':'<<r.winner;
+                std::cout<<'\n';
+            };
+            show();
+            engine.click(0,0); show();
+            engine.click(0,1); show();
+            engine.click(1,0); show();
+            engine.finish_round(); show();
+            engine.click(0,1); engine.finish_round(); show();
+            if (data->rounds>2) { engine.finish_round(); show(); }
+            engine.click(1,0); show();
+            engine.finish_round(); show();
+            engine.restart_match(); show();
+            return 0;
+        }
         if (argc==3 && View(argv[1])==board) {
             p0::Engine engine(argv[2]);
             const auto& v=engine.board();

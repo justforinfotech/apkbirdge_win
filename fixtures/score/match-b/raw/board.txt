@@ -1,0 +1,8 @@
+board|Two-round sprint|#DCEEE8|32|14
+match|2
+panel|North|#5B345F|#FFF0FC|36|0
+control|-2|-2
+control|+3|3
+panel|South|#235342|#E7FFF3|44|0
+control|+4|4
+control|-2|-2

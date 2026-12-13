@@ -39,10 +39,16 @@ public final class CounterActivity extends Activity {
             LinearLayout controls = null;
             TextView score = null;
             int[] current = null;
+            java.util.ArrayList<int[]> values = new java.util.ArrayList<>();
+            java.util.ArrayList<TextView> scores = new java.util.ArrayList<>();
+            java.util.ArrayList<String> names = new java.util.ArrayList<>();
+            int[] rounds = {0}, round = {1};
             int panelIndex = 0;
             for (String line; (line = source.readLine()) != null;) {
                 String[] fields = line.split("\\|");
-                if (fields[0].equals("panel")) {
+                if (fields[0].equals("match")) {
+                    rounds[0] = Integer.parseInt(fields[1]);
+                } else if (fields[0].equals("panel")) {
                     LinearLayout panel = new LinearLayout(this);
                     panel.setOrientation(LinearLayout.VERTICAL);
                     panel.setBackgroundColor(Color.parseColor(fields[2]));
@@ -54,6 +60,7 @@ public final class CounterActivity extends Activity {
                     panel.addView(text(fields[1],foreground,16),new LinearLayout.LayoutParams(-1,px(38)));
                     current = new int[]{Integer.parseInt(fields[5])};
                     score = text(Integer.toString(current[0]),foreground,Integer.parseInt(fields[4]));
+                    values.add(current); scores.add(score); names.add(fields[1]);
                     panel.addView(score,new LinearLayout.LayoutParams(-1,px(70)));
                     controls = new LinearLayout(this);
                     panel.addView(controls,new LinearLayout.LayoutParams(-1,px(52)));
@@ -65,11 +72,46 @@ public final class CounterActivity extends Activity {
                     int[] teamValue = current;
                     TextView teamLabel = score;
                     action.setOnClickListener(view -> {
-                        teamValue[0] = ScoreMath.apply(teamValue[0], delta);
+                        teamValue[0] = rounds[0] == 0 ? ScoreMath.apply(teamValue[0], delta)
+                                : ScoreMath.activeScore(teamValue[0], delta, round[0], rounds[0]);
                         teamLabel.setText(Integer.toString(teamValue[0]));
                     });
                     controls.addView(action,new LinearLayout.LayoutParams(0,-1,1));
                 }
+            }
+            if (rounds[0] > 0) {
+                TextView status = text("Round 1 / " + rounds[0], Color.rgb(115,126,142), 17);
+                root.addView(status);
+                TextView history = text("No completed rounds", Color.rgb(115,126,142), 15);
+                root.addView(history);
+                StringBuilder rows = new StringBuilder();
+                Button next = new Button(this);
+                next.setText("Finish round"); next.setAllCaps(false);
+                next.setOnClickListener(v -> {
+                    if (round[0] > rounds[0]) return;
+                    int a = values.get(0)[0], b = values.get(1)[0];
+                    int winner = ScoreMath.winner(a,b);
+                    if (rows.length() > 0) rows.append('\n');
+                    rows.append("Round ").append(round[0]).append(": ").append(a).append(" - ").append(b)
+                        .append(" | ").append(winner == 0 ? "Draw" : names.get(winner-1));
+                    history.setText(rows);
+                    if (++round[0] > rounds[0]) {
+                        status.setText("Match complete");
+                        next.setEnabled(false);
+                    } else {
+                        status.setText("Round " + round[0] + " / " + rounds[0]);
+                        for (int i=0;i<scores.size();++i) { values.get(i)[0]=0; scores.get(i).setText("0"); }
+                    }
+                });
+                root.addView(next);
+                Button reset = new Button(this);
+                reset.setText("New match"); reset.setAllCaps(false);
+                reset.setOnClickListener(v -> {
+                    round[0]=1; rows.setLength(0); next.setEnabled(true);
+                    for (int i=0;i<scores.size();++i) { values.get(i)[0]=0; scores.get(i).setText("0"); }
+                    status.setText("Round 1 / " + rounds[0]); history.setText("No completed rounds");
+                });
+                root.addView(reset);
             }
             setContentView(root);
         } catch (Exception failed) {

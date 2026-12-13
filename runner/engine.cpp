@@ -79,7 +79,10 @@ Board read_board(const std::string& data) {
     Board board{text(h[1]),color(h[2]),int(number(h[3],8,48)),int(number(h[4],8,40)),{}};
     while (std::getline(file,line)) {
         auto f=split(line);
-        if (f[0]=="panel") {
+        if (f[0]=="match") {
+            need(f.size()==2 && board.panels.empty() && !board.rounds,"invalid match rule");
+            board.rounds=int(number(f[1],1,5));
+        } else if (f[0]=="panel") {
             need(f.size()==6 && board.panels.size()<3,"invalid scoreboard panel");
             board.panels.push_back({text(f[1]),color(f[2]),color(f[3]),int(number(f[4],16,56)),
                                    int32_t(number(f[5],-1000,1000)),{}});
@@ -91,6 +94,7 @@ Board read_board(const std::string& data) {
     }
     need(!board.panels.empty() && std::all_of(board.panels.begin(),board.panels.end(),
          [](const Panel& p){return !p.actions.empty();}),"scoreboard has no actionable panels");
+    need(!board.rounds || board.panels.size()==2,"matches require two teams");
     return board;
 }
 
@@ -166,7 +170,7 @@ struct Dex {
             std::string sig="(";
             size_t args=b.u32(p+8);
             if (args) {
-                auto n=b.u32(args); need(n<=5,"parse error: too many parameters");
+                auto n=b.u32(args); need(n<=32,"parse error: too many parameters");
                 for (size_t i=0;i<n;++i) sig+=types.at(b.u16(args+4+i*2));
             }
             protos.push_back(sig+")"+types.at(b.u32(p+4)));
@@ -232,9 +236,15 @@ struct Engine::Impl {
     Ref root{0}, label{0}, push{0};
     std::optional<Board> scoreboard;
     const Method* score_callback=nullptr;
+    const Method* match_score=nullptr;
+    const Method* match_winner=nullptr;
     explicit Impl(Input input) : dex(std::move(input.dex)), launcher(std::move(input.launcher)), scoreboard(std::move(input.board)) {
         if (scoreboard) {
             score_callback=&dex.entry("Lorg/apkbridge/fixture/ScoreMath;","apply","(II)I");
+            if (scoreboard->rounds) {
+                match_score=&dex.entry("Lorg/apkbridge/fixture/ScoreMath;","activeScore","(IIII)I");
+                match_winner=&dex.entry("Lorg/apkbridge/fixture/ScoreMath;","winner","(II)I");
+            }
             return;
         }
         auto app=allocate(launcher);
@@ -333,7 +343,15 @@ struct Engine::Impl {
         bool pending=false;
         const auto nib=[](unsigned v) { return (v&8) ? int(v)-16 : int(v); };
         const auto lit8=[](unsigned v) { return (v&128) ? int(v)-256 : int(v); };
+        int budget=4096;
         while (pc<units) {
+            need(budget-->0,"fixture instruction budget exceeded");
+            const auto origin=pc;
+            const auto jump=[&](uint16_t raw) {
+                const int64_t dest=int64_t(origin)+std::bit_cast<int16_t>(raw);
+                need(dest>=0 && dest<units,"parse error: branch target");
+                pc=size_t(dest);
+            };
             const auto instr=next(); const auto op=uint8_t(instr), hi=uint8_t(instr>>8);
             const unsigned aa=hi&15u, bb=hi>>4u;
             const bool has_result=pending; pending=false;
@@ -355,6 +373,17 @@ struct Engine::Impl {
             case 0x22: {
                 const auto& type=dex.types.at(next());
                 need(type==layout || type==text_view || type==button,"unsupported object allocation"); r.at(hi)=allocate(type); break;
+            }
+            case 0x35: case 0x37: {
+                const auto offset=next();
+                int32_t a=std::get<int32_t>(r.at(aa)), b=std::get<int32_t>(r.at(bb));
+                if (op==0x35 ? a>=b : a<=b) jump(offset);
+                break;
+            }
+            case 0x3b: {
+                const auto offset=next();
+                if (std::get<int32_t>(r.at(hi))>=0) jump(offset);
+                break;
             }
             case 0x52: case 0x54: case 0x59: case 0x5b: {
                 const auto i=next(); const auto& f=dex.fields.at(i); auto& o=object(r.at(bb));
@@ -416,6 +445,27 @@ const std::optional<Board>& Engine::board() const { return impl_->scoreboard; }
 void Engine::click(size_t panel,size_t action) {
     need(impl_->scoreboard.has_value(),"scoreboard resource missing");
     auto& p=impl_->scoreboard->panels.at(panel);
-    p.score=std::get<int32_t>(impl_->run(*impl_->score_callback,{p.score,p.actions.at(action).delta},0));
+    const auto delta=p.actions.at(action).delta;
+    const auto& b=*impl_->scoreboard;
+    if (impl_->match_score)
+        p.score=std::get<int32_t>(impl_->run(*impl_->match_score,{p.score,delta,int32_t(b.history.size()+1),int32_t(b.rounds)},0));
+    else p.score=std::get<int32_t>(impl_->run(*impl_->score_callback,{p.score,delta},0));
 }
+void Engine::finish_round() {
+    need(impl_->match_winner!=nullptr,"match rule missing");
+    auto& b=*impl_->scoreboard;
+    if (b.history.size()>=size_t(b.rounds)) return;
+    auto a=b.panels[0].score, c=b.panels[1].score;
+    auto winner=std::get<int32_t>(impl_->run(*impl_->match_winner,{a,c},0));
+    need(winner>=0 && winner<=2,"invalid DEX match winner");
+    b.history.push_back({a,c,winner});
+    if (b.history.size()<size_t(b.rounds)) for (auto& panel:b.panels) panel.score=0;
+}
+void Engine::restart_match() {
+    need(impl_->match_winner!=nullptr,"match rule missing");
+    auto& b=*impl_->scoreboard;
+    b.history.clear();
+    for (auto& panel:b.panels) panel.score=0;
+}
+
 }
