@@ -1,0 +1,20 @@
+Host: Linux x86_64, GNU C++ 11.4, Release
+Android build: SDK Platform 35 rev 2, Build Tools 35.0.0, JDK 17.0.17; APK Analyzer 19.0
+The following hashes identify the signed APKs used for the recorded checks.
+fff1b77d8c3d84d3494b10f5200795c4c4468392465d9d6b47539e23fc05b5bf  a.apk
+b4d1220235feae1fee2ee56097695fe88b6ad3d10bb7d3365e46825d63cebc42  b.apk
+feda692c416eb80b2a785c6c5e5259ca109e9e85c947c861c73f6b6400cd5b5a  unsupported.apk
+
+Shared engine integration tests:
+runner SHA-256: 81337ce68b13e1c96766e6b8432966a58f637c39cab2c4d3ce220755eb179932
+PASS a.apk: ['0', '1', '2']
+PASS b.apk: ['0', '2', '4']
+PASS unsupported.apk: ['0'] apkbridge: unsupported API: Ljava/lang/Math;->abs(I)I
+PASS unrelated-name.apk: ['0', '2', '4']
+PASS changed.apk: [] apkbridge: unapproved APK SHA-256
+PASS nonapk.apk: [] apkbridge: unapproved APK SHA-256
+
+Windows x64 cross-compile: Zig 0.15.2, C++20, -O2, -DNDEBUG, -Wall -Wextra -Werror
+636faef57114d16de4e9ae939287bcc9b3d847de63e8b78e8516acbd81e89c00  out/windows/apkbridge-baseline.exe
+ce84b6d9c59ab3e6c0c8b71a3f96ebf4e3672ed44bd795a1f9539ef27734f756  out/windows/apkbridge.exe
+Native Windows execution, physical Android execution and benchmark results: NOT RUN.
