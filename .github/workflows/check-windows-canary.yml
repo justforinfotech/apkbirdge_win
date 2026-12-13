@@ -1,60 +1,41 @@
-name: Windows isolation canary
+name: Owned Windows broker checks
 on:
   push:
-    branches: [research/windows-contained-canary]
+    branches: [research/windows-owned-boundary]
+    paths:
+      - .github/workflows/check-windows-canary.yml
+      - tests/isolation/windows_owned_boundary.cpp
+      - tests/isolation/owned_probes.hpp
 permissions:
   contents: read
 jobs:
-  canary:
+  defensive-boundary:
     runs-on: windows-2022
     timeout-minutes: 4
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
-      - name: Build and run synthetic canaries
+      - name: Compile and check owned processes only
         shell: pwsh
         run: |
-          $temp = Join-Path $env:RUNNER_TEMP ('apkbridge-canary-' + [guid]::NewGuid())
-          $worker = Join-Path $temp 'worker'
-          New-Item -ItemType Directory -Path $worker | Out-Null
+          $base = Join-Path $env:RUNNER_TEMP ('owned-' + [guid]::NewGuid())
+          $worker = Join-Path $base 'worker'
+          New-Item -Path $worker -ItemType Directory | Out-Null
           try {
-            $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+            $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
             $vs = & $vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-            if (-not $vs) { throw 'MSVC toolchain unavailable' }
-            $environment = Join-Path $vs 'Common7\Tools\VsDevCmd.bat'
-            $source = Resolve-Path 'tests/isolation/windows_canary.cpp'
-            $exe = Join-Path $worker 'canary.exe'
-            $build = 'call "' + $environment + '" -arch=amd64 >nul && cl /nologo /W4 /std:c++20 /O2 /MT /EHsc /Fe:"' + $exe + '" "' + $source + '" userenv.lib advapi32.lib ws2_32.lib'
+            if (-not $vs) { throw 'MSVC unavailable' }
+            $bat = Join-Path $vs 'Common7/Tools/VsDevCmd.bat'
+            $source = (Resolve-Path 'tests/isolation/windows_owned_boundary.cpp').Path
+            $exe = Join-Path $worker 'OwnedBoundary.exe'
+            $line = 'call "' + $bat + '" -arch=amd64 >nul && cl /nologo /std:c++20 /O2 /MT /EHsc /Fe:"' + $exe + '" "' + $source + '" userenv.lib advapi32.lib ws2_32.lib'
             Push-Location $worker
-            try { cmd.exe /d /c $build 2>&1 | Out-Null; if ($LASTEXITCODE -ne 0) { throw 'Canary compilation failed' } }
-            finally { Pop-Location }
-            $sentinel = Join-Path $temp 'synthetic.txt'
-            Set-Content -LiteralPath $sentinel -Value 'synthetic-canary' -Encoding ascii
-            # Give the AppContainer permission to read/execute only the owned canary binary.
-            # The sentinel does not inherit this grant and remains outside the worker folder.
-            icacls $worker /grant '*S-1-15-2-1:(OI)(CI)(RX)' 2>&1 | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw 'Canary-only ACL setup failed' }
-            $start = Get-Date
-            $results = & $exe $sentinel
-            $status = $LASTEXITCODE
-            $correlation = $results | Where-Object { $_ -match '^AUDIT CORRELATION: pid=[0-9]+ port=[0-9]+$' }
-            $results | Where-Object { $_ -notmatch '^AUDIT CORRELATION:' } | Write-Output
-            if ($correlation -match '^AUDIT CORRELATION: pid=([0-9]+) port=([0-9]+)$') {
-              $workerId = [int64]$Matches[1]
-              $workerPort = $Matches[2]
-              try {
-                $found = @(Get-WinEvent -FilterHashtable @{LogName='Security'; Id=5157; StartTime=$start} -MaxEvents 512 -ErrorAction Stop | Where-Object {
-                  $fields = @{}
-                  ([xml]$_.ToXml()).Event.EventData.Data | ForEach-Object { $fields[$_.Name] = $_.'#text' }
-                  ($fields.ProcessID -eq "$workerId" -or $fields.ProcessID -eq ('0x{0:x}' -f $workerId)) -and
-                    $fields.DestAddress -eq '127.0.0.1' -and $fields.DestPort -eq $workerPort
-                })
-                if ($found.Count -gt 0) { Write-Output 'WFP AUDIT: OS recorded a block for the synthetic loopback worker' }
-                else { Write-Output 'WFP AUDIT: no correlated block event observed' }
-              } catch { Write-Output 'WFP AUDIT: no matching events or log unavailable' }
-            }
-            if ($status -ne 0) { throw 'Canary check failed or was inconclusive' }
-          } finally {
-            Remove-Item -LiteralPath $temp -Recurse -Force
-          }
+            try { cmd /d /c $line; if ($LASTEXITCODE) { throw 'Native compile failed' } } finally { Pop-Location }
+            $sentinel = Join-Path $base 'owned-sentinel.txt'
+            [IO.File]::WriteAllText($sentinel, 'OWND', [Text.Encoding]::ASCII)
+            icacls $worker /grant '*S-1-15-2-1:(OI)(CI)(RX)' | Out-Null
+            if ($LASTEXITCODE) { throw 'Owned worker directory ACL failed' }
+            & $exe $sentinel
+            if ($LASTEXITCODE) { throw 'Defensive boundary check failed or inconclusive' }
+          } finally { Remove-Item -LiteralPath $base -Recurse -Force }
