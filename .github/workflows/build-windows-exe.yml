@@ -2,13 +2,13 @@ name: Build Windows x64 EXE
 
 on:
   push:
-    branches: [p0/mouse-launcher]
+    branches: [main, p0/mouse-launcher, p3/windows-integration]
     paths:
       - '.github/workflows/build-windows-exe.yml'
       - 'CMakeLists.txt'
       - 'fixtures/**'
       - 'runner/**'
-      - 'tests/headless.py'
+      - 'tests/**'
       - 'windows/**'
   workflow_dispatch:
 
@@ -47,9 +47,7 @@ jobs:
         with:
           name: windows-build-inputs
           path: |
-            out/fixtures/a.apk
-            out/fixtures/b.apk
-            out/fixtures/unsupported.apk
+            out/fixtures/*.apk
             out/fixtures/approved_fixtures.hpp
             out/fixtures/sha256.txt
           if-no-files-found: error
@@ -74,8 +72,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build build/windows --config Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tests/headless.py build/windows/Release/apkbridge.exe out/fixtures
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($suite in 'headless','styles','scoreboards','matches') {
+            python "tests/$suite.py" build/windows/Release/apkbridge.exe out/fixtures
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
       - name: Assemble the mouse-only package
         shell: pwsh
         run: |
@@ -83,10 +83,17 @@ jobs:
           Copy-Item build/windows/Release/apkbridge-launcher.exe package/APKBridge-Launcher.exe
           Copy-Item build/windows/Release/apkbridge.exe package/apkbridge.exe
           Copy-Item windows/START-HERE.txt package/
-          Copy-Item out/fixtures/a.apk package/fixtures/Counter-A.apk
-          Copy-Item out/fixtures/b.apk package/fixtures/Counter-B.apk
+          $samples = [ordered]@{
+            'a' = 'Counter-A'; 'b' = 'Counter-B'
+            'styled-a' = 'Styled-Counter-A'; 'styled-b' = 'Styled-Counter-B'
+            'score-a' = 'Team-Score-A'; 'score-b' = 'Team-Score-B'
+            'score-match-a' = 'Match-A'; 'score-match-b' = 'Match-B'
+          }
+          foreach ($fixture in $samples.Keys) {
+            Copy-Item "out/fixtures/$fixture.apk" "package/fixtures/$($samples[$fixture]).apk"
+          }
           Push-Location package
-          @('APKBridge-Launcher.exe','apkbridge.exe','fixtures/Counter-A.apk','fixtures/Counter-B.apk') |
+          (@('APKBridge-Launcher.exe','apkbridge.exe') + @($samples.Values | ForEach-Object { "fixtures/$_.apk" })) |
             ForEach-Object { "$((Get-FileHash -Algorithm SHA256 -LiteralPath $_).Hash.ToLowerInvariant())  $_" } |
             Set-Content -Encoding ascii SHA256SUMS.txt
           Pop-Location

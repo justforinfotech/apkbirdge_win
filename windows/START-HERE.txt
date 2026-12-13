@@ -1,10 +1,14 @@
-APKBridge P0 | Mouse-only test for Windows x64
+APKBridge | Mouse-only test for Windows x64
 
 1. Use Extract All on the ZIP. Keep the whole extracted folder together.
 2. Double-click APKBridge-Launcher.exe.
-3. Click Add APK... and choose Counter-A.apk or Counter-B.apk in fixtures.
-   The counter opens immediately. Each click on its Add button increases A
-   by one or B by two. Closing and reopening a counter starts it at zero.
+3. Click Add APK... and choose an included fixture:
+   - Counter-A or B: Add increases the counter by one or two.
+   - Styled-Counter-A or B: same counter with two APK-defined styles.
+   - Team-Score-A or B: two independently controlled scores.
+   - Match-A or B: Finish round logs the result. New match clears the
+     scores and history. Scoring locks after the last round.
+   Scores and match history reset when you close their windows.
 4. Close and reopen the launcher. Select a saved item and click Open,
    or double-click the item to open it again.
 5. Remove forgets the saved entry only. It never deletes the original APK.
