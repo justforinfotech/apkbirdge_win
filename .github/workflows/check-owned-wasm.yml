@@ -67,7 +67,7 @@ jobs:
           $src = Join-Path $PWD 'tests/wasm-owned'
           python "$src/embed.py" "$src/worker.wasm" "$out/worker_bytes.h"
           if ($LASTEXITCODE -ne 0) { throw 'Worker embedding failed' }
-          Copy-Item "$src/host.cpp" "$src/preview.cpp" -Destination $out
+          Copy-Item -LiteralPath @("$src/host.cpp", "$src/preview.cpp") -Destination $out
           Copy-Item "$api/lib/wasmtime.dll" "$out/wasmtime.dll"
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
           $vs = & $vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
@@ -103,7 +103,9 @@ jobs:
             if (-not $guiProcess.HasExited) { Stop-Process -Id $guiProcess.Id }
           }
 
-          $guiTest = Start-Process $exe -ArgumentList '--owned-ci','out/wasm-fixtures/wasm-owned-fresh.apk','out/wasm-fixtures/unsupported.apk' -PassThru
+          $fresh = (Resolve-Path 'out/wasm-fixtures/wasm-owned-fresh.apk').Path
+          $unsupported = (Resolve-Path 'out/wasm-fixtures/unsupported.apk').Path
+          $guiTest = Start-Process $exe -ArgumentList @('--owned-ci', ('"' + $fresh + '"'), ('"' + $unsupported + '"')) -PassThru
           try {
             if (-not $guiTest.WaitForExit(15000) -or $guiTest.ExitCode -ne 0) { throw 'Native GUI owned-control assertion failed' }
             Write-Output 'PASS: native GUI APK-defined caption/button, counter 10/17/24, reset and unsupported state'
