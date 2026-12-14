@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">Daybook</string>
+    <string name="page_closed">Today’s page is closed.</string>
+    <string name="page_opened">Today’s page is open.</string>
+    <string name="open_page">Open page</string>
+    <string name="close_page">Close page</string>
+</resources>

@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+*.pyo
+*.class
+*.apk
+*.dex
+*.jar
+*.p12
+*.jks
+*.keystore
+*.pdb
+*.exe
+build/
+out/
